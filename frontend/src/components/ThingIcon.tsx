@@ -12,6 +12,15 @@ import {
   Store,
   User,
   Circle,
+  FlaskConical,
+  Droplet,
+  Layers,
+  TestTube,
+  BarChart3,
+  ShieldCheck,
+  Tag,
+  FolderTree,
+  Factory,
 } from 'lucide-react'
 import { cx } from '../utils/cx'
 
@@ -29,6 +38,18 @@ const MAP: Record<string, typeof User> = {
   event: CalendarClock,
   line: ListTree,
   thing: Boxes,
+  // CPG / manufacturing
+  formula: FlaskConical,
+  ingredient: Droplet,
+  material: Layers,
+  trial: TestTube,
+  result: BarChart3,
+  batch: Boxes,
+  quality: ShieldCheck,
+  package: Package,
+  brand: Tag,
+  category: FolderTree,
+  factory: Factory,
 }
 
 /** One coloured chip with the thing's icon. Same icon everywhere for a kind. */

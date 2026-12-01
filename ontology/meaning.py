@@ -525,6 +525,22 @@ def enrich(layer, ontology_id: str, client=None, progress=None) -> dict:
     say = progress or (lambda _line: None)
     graph = layer.graph
     onto = reg.get(graph, ontology_id)
+    # The reference terminology repository chosen for this ontology (if any):
+    # a thing it recognises gets the approved industry definition and is marked
+    # "standard" knowledge rather than an AI guess.
+    standard = None
+    repo_name = (reg.get_item(graph, ontology_id, "meaning", "knowledge:repository",
+                              missing_ok=True) or {"payload": {}})["payload"].get("name")
+    if repo_name:
+        try:
+            from knowledge import repository as _kr
+            standard = _kr.load(repo_name)
+        except Exception:                          # noqa: BLE001 - a bad repo must not break the build
+            standard = None
+    # The customer's own glossary (their documents): their meaning overrides the
+    # generic industry one, because a company's own definition of a word wins.
+    from knowledge import customer as _kc
+    glossary = _kc.load(graph, ontology_id)
     tables = gather(layer, ontology_id)
     notes = [i["payload"].get("text", "") for i in reg.items(graph, ontology_id, kind="note")]
     use_ai = client is not None and not getattr(client, "mock", True) and ai_enabled()
@@ -611,8 +627,25 @@ def enrich(layer, ontology_id: str, client=None, progress=None) -> dict:
             rows = sum(t["rows"] for t in tables if t["key"] in thing["tables"])
             thing["description"] = (f"One row per {thing['name'].lower()}; "
                                     f"{rows:,} records in {', '.join(thing['tables'])}.")
+        # A recognised industry concept: use its approved definition and mark it
+        # standard, over an AI guess or an engine fallback (never over a person).
+        if standard is not None and thing["by"] in ("ai", "engine"):
+            hit = standard.match(thing["name"])
+            if hit is not None:
+                thing["description"] = hit.definition
+                thing["by"] = "standard"
+                thing["standard_concept"] = hit.id
+                thing["owner"] = hit.owner
+                by_count["standard"] = by_count.get("standard", 0) + 1
+        # The customer's own definition overrides the generic industry one.
+        if thing["by"] in ("ai", "engine", "standard"):
+            cust = glossary.match(thing["name"])
+            if cust is not None:
+                thing["description"] = cust["definition"]
+                thing["by"] = "customer"
+                by_count["customer"] = by_count.get("customer", 0) + 1
         reg.put(graph, ontology_id, "meaning", key, thing, fact=True,
-                confidence=1.0 if thing["by"] == "you" else 0.9)
+                confidence=1.0 if thing["by"] in ("you", "standard", "customer") else 0.9)
     summary = {"tables": len(tables), "columns": sum(counts.values()), "checks": counts,
                "by": by_count, "ai": {"used": use_ai, "calls": calls, "errors": errors,
                                       "model": getattr(client, "model", None) if use_ai

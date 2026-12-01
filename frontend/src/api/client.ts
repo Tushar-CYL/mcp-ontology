@@ -6,6 +6,7 @@ import type {
   OntoAgentsList,
   OntoAsk,
   OntoBuildRequest,
+  KnowledgeRepository,
   OntoContextResult,
   OntoSuggestions,
   OntoReviewQueue,
@@ -581,6 +582,9 @@ export const api = {
     request<OntoListResponse>('/onto', { signal, timeoutMs: 30_000 }),
 
   /** Connect data (+ optional metadata) and build an ontology: a job. */
+  knowledgeRepositories: (signal?: AbortSignal) =>
+    request<{ repositories: KnowledgeRepository[] }>(`/knowledge/repositories`, { signal }),
+
   ontoBuild: (body: OntoBuildRequest, signal?: AbortSignal) =>
     request<{ job_id: string; status: string }>('/onto/build', {
       method: 'POST', body, signal, timeoutMs: 30_000,

@@ -50,6 +50,16 @@ class BuildRequest(BaseModel):
     # data: build from the data (AI names, checked); model: use the metadata
     # file exactly; keys: names from columns and declared keys, no AI.
     mode: Literal["data", "model", "keys"] = "data"
+    # An optional reference terminology repository (e.g. "cpg_personal_care"):
+    # a thing it recognises gets the approved industry definition, marked standard.
+    repository: str | None = None
+    # The customer's own glossary (plain text): their definitions override the
+    # generic industry ones and are marked "customer".
+    customer_glossary: str | None = None
+
+
+class GlossaryBody(BaseModel):
+    text: str = Field(..., min_length=1, max_length=200_000)
 
 
 class ContextRequest(BaseModel):
@@ -168,11 +178,60 @@ def register(app, platform, error) -> None:
             return simple.create_and_build(
                 state.layer, body.name, sources, metadata=body.metadata,
                 domain=body.domain, problem=body.problem, client=ai_client(),
-                progress=say, mode=body.mode)
+                progress=say, mode=body.mode, repository=body.repository,
+                customer_glossary=body.customer_glossary)
 
         job_id = state.start_job(work, label="build ontology")
         return JSONResponse(status_code=202, content={"job_id": job_id,
                                                       "status": "running"})
+
+    @app.get("/api/knowledge/repositories")
+    def knowledge_repositories():
+        """The reference terminology repositories available at ontology
+        creation, so the UI can offer a domain/function/subdomain to start from."""
+        from knowledge import repository as kr
+        out = []
+        for name in kr.available():
+            r = kr.load(name)
+            out.append({"name": name, "domain": r.domain, "function": r.function,
+                        "subdomain": r.subdomain, "version": r.version,
+                        "concepts": len(r.all()), "description": r.description})
+        return {"repositories": out}
+
+    @app.get("/api/knowledge/{oid}/alignment")
+    def knowledge_alignment(oid: str, request: Request):
+        """How well a built ontology fits the industry reference model it was
+        started from: standard relationships present vs expected, and a fit %."""
+        from knowledge import alignment, repository as kr
+        g = platform(request).layer.graph
+        item = reg.get_item(g, oid, "meaning", "knowledge:repository", missing_ok=True)
+        name = (item or {"payload": {}})["payload"].get("name")
+        if not name:
+            return {"repository": None, "fit_pct": None, "concepts_matched": 0,
+                    "links_expected": 0, "links_present": 0, "links_missing": []}
+        return guard(lambda: alignment.align(simple.view(g, oid), kr.load(name)))
+
+    @app.get("/api/onto/{oid}/glossary")
+    def onto_glossary_get(oid: str, request: Request):
+        from knowledge import customer as kc
+        g = platform(request).layer.graph
+        return {"terms": guard(lambda: kc.load(g, oid).all())}
+
+    @app.post("/api/onto/{oid}/glossary")
+    def onto_glossary(oid: str, request: Request, body: GlossaryBody):
+        """Upload the customer's glossary for an existing ontology and rebuild so
+        their definitions take effect (marked 'customer')."""
+        state = platform(request)
+        from knowledge import customer as kc
+        terms = kc.parse_glossary(body.text)
+        n = guard(lambda: kc.store(state.layer.graph, oid, terms, by="you"))
+
+        def work(say):
+            return simple.build(state.layer, oid, client=ai_client(), progress=say)
+
+        job_id = state.start_job(work, label="apply glossary")
+        return JSONResponse(status_code=202,
+                            content={"terms": n, "job_id": job_id, "status": "running"})
 
     @app.get("/api/onto/{oid}")
     def onto_view(oid: str, request: Request):

@@ -33,9 +33,16 @@ def _thing(layer, oid, word):
 # ---------------------------------------------------------------- icons
 @pytest.mark.parametrize("name,icon", [
     ("Order", "order"), ("Sales Document", "order"), ("Customer", "person"),
-    ("Product", "product"), ("Material", "product"), ("Invoice", "document"),
+    ("Product", "product"), ("Invoice", "document"),
     ("Payment", "payment"), ("Zip Code Geolocation", "place"), ("Order Review", "review"),
     ("Seller", "store"), ("Sensor", "device"), ("Order Line", "line"), ("Widget Thing", "thing"),
+    # CPG / manufacturing things
+    ("Formula", "formula"), ("Formula Ingredient", "formula"), ("Ingredient", "ingredient"),
+    ("Raw Material", "material"), ("Material", "material"), ("Trial", "trial"),
+    ("Trial Result", "result"), ("Batch", "batch"), ("Quality Check", "quality"),
+    ("Specification", "document"), ("Packaging Component", "package"), ("Claim", "document"),
+    ("Brand", "brand"), ("Category", "category"), ("Plant", "factory"), ("Supplier", "store"),
+    ("Production Order", "order"),
 ])
 def test_icon_names_the_kind_of_thing(name, icon):
     assert look.icon(name) == icon

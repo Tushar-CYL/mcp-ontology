@@ -27,7 +27,7 @@ KINDS = ("profile", "concept", "member", "property", "mapping", "relationship",
          "rule", "action", "contract", "drift", "finding",
          # The simple flow: plain meanings (AI, metadata or a person), the
          # context notes people add, and imported metadata files.
-         "meaning", "note", "metadata",
+         "meaning", "note", "metadata", "customer_term",
          # The semantic layer: metric facts, settled business words, and
          # questions a person verified (re-checked after every rebuild).
          "metric", "decision", "verified")

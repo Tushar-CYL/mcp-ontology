@@ -27,7 +27,7 @@ from ontology import meaning as mn
 from ontology import metadata as md
 from ontology import registry as reg
 
-KEEP_KINDS = ("meaning", "note", "metadata")
+KEEP_KINDS = ("meaning", "note", "metadata", "customer_term")
 ENGINE = [("profile", "ontology.profile", "profile_ontology", "Profiling every column"),
           ("concepts", "ontology.concepts", "propose_concepts", "Finding the business things"),
           ("mapping", "ontology.mapping", "map_properties", "Reading what each field holds"),
@@ -62,8 +62,9 @@ def _reset(graph, ontology_id: str) -> None:
     """A rebuild starts clean: the engine re-measures everything. Meanings,
     notes and metadata stay (a person's corrections must survive)."""
     with graph.lock:
+        placeholders = ", ".join("?" for _ in KEEP_KINDS)
         graph.con.execute(
-            "DELETE FROM eo_items WHERE ontology_id = ? AND kind NOT IN (?, ?, ?)",
+            f"DELETE FROM eo_items WHERE ontology_id = ? AND kind NOT IN ({placeholders})",
             [ontology_id, *KEEP_KINDS])
     # Generated meanings are rebuilt too; only a person's edits ("by": "you")
     # and the AI answer cache ("ai:") survive. Otherwise a column or type that
@@ -473,7 +474,9 @@ BUILD_MODES = {
 
 def create_and_build(layer, name: str, sources: list[str], metadata: list[str] | None = None,
                      domain: str = "", problem: str = "", client=None, progress=None,
-                     ontology_id: str | None = None, mode: str = "data") -> dict:
+                     ontology_id: str | None = None, mode: str = "data",
+                     repository: str | None = None,
+                     customer_glossary: str | None = None) -> dict:
     graph = layer.graph
     if mode not in BUILD_MODES:
         raise ValueError(f"mode must be one of {', '.join(BUILD_MODES)}")
@@ -500,6 +503,12 @@ def create_and_build(layer, name: str, sources: list[str], metadata: list[str] |
         for meta in metas:
             reg.put(graph, oid, "metadata", meta["file"], meta, fact=True)
         reg.put(graph, oid, "meaning", "build:mode", {"mode": mode}, fact=True)
+        if repository:
+            reg.put(graph, oid, "meaning", "knowledge:repository",
+                    {"name": repository}, fact=True)
+        if customer_glossary:
+            from knowledge import customer as kc
+            kc.store(graph, oid, kc.parse_glossary(customer_glossary), by="you")
         return build(layer, oid, client=client, progress=progress)
     except Exception:
         reg.delete_ontology(graph, oid)
@@ -925,7 +934,8 @@ def _set_thing(graph, ontology_id, key, by, changes) -> None:
 
 # ---------------------------------------------------------------- exports
 SET_BY = {"you": "You", "metadata": "Your metadata", "ai": "AI, checked against data",
-          "engine": "Engine (from names)"}
+          "engine": "Engine (from names)", "standard": "Industry standard",
+          "customer": "Your documents"}
 CHECK = {"verified": "Checked in data", "conflict": "Data disagrees", "unchecked": "Not checked"}
 
 

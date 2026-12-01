@@ -972,7 +972,7 @@ export interface EoAuditEntry {
  * The simple ontology flow (/api/onto): connect -> ontology -> use it.
  * ------------------------------------------------------------------ */
 export type OntoCheck = 'verified' | 'conflict' | 'unchecked'
-export type OntoSetBy = 'you' | 'metadata' | 'ai' | 'engine'
+export type OntoSetBy = 'you' | 'metadata' | 'ai' | 'engine' | 'standard' | 'customer'
 
 export interface OntoField {
   key: string
@@ -1151,6 +1151,21 @@ export interface OntoBuildRequest {
   domain?: string
   problem?: string
   mode?: OntoBuildMode
+  /** A reference terminology repository to start from, e.g. "cpg_personal_care". */
+  repository?: string | null
+  /** The customer's own glossary (plain text); their definitions win over the standard. */
+  customer_glossary?: string | null
+}
+
+/** A reference terminology repository offered at ontology creation. */
+export interface KnowledgeRepository {
+  name: string
+  domain: string
+  function: string
+  subdomain: string
+  version: number
+  concepts: number
+  description: string
 }
 
 export interface OntoContextResult {

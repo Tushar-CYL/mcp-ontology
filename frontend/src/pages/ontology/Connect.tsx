@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Database, FileText, Plus, Sparkles, X } from 'lucide-react'
 import { api, describeError } from '../../api/client'
-import type { EoJob, OntoAi } from '../../api/types'
+import type { EoJob, KnowledgeRepository, OntoAi } from '../../api/types'
 import { Badge } from '../../components/Badge'
 import { Button } from '../../components/Button'
 import { Callout } from '../../components/Callout'
@@ -19,6 +19,14 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
   const { sources, refresh } = useSource()
   const [name, setName] = useState('')
   const [domain, setDomain] = useState('')
+  const [repository, setRepository] = useState('')
+  const [glossary, setGlossary] = useState('')
+  const [repos, setRepos] = useState<KnowledgeRepository[]>([])
+  useEffect(() => {
+    let on = true
+    api.knowledgeRepositories().then((r) => { if (on) setRepos(r.repositories) }).catch(() => {})
+    return () => { on = false }
+  }, [])
   const [picked, setPicked] = useState<string[]>([])
   const [paths, setPaths] = useState<Array<{ path: string; name?: string; shown: string }>>([])
   const [pathDraft, setPathDraft] = useState('')
@@ -58,7 +66,7 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
       const out = await api.ontoBuild({
         name: name.trim() || 'My ontology', sources: picked,
         paths: paths.map(({ path, name: source }) => ({ path, name: source })),
-        metadata, domain: domain.trim(), mode: 'data',
+        metadata, domain: domain.trim(), mode: 'data', repository: repository || undefined, customer_glossary: glossary.trim() || undefined,
       })
       setJobId(out.job_id)
     } catch (e) {
@@ -139,6 +147,27 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
             placeholder="e.g. hospital visits, factory IoT, retail orders"
             hint="A few words help the AI choose the right business names."
             onChange={(e) => setDomain(e.target.value)} />
+          <label className="field">
+            <span className="field__label">Start from an industry foundation (optional)</span>
+            <select className="input" value={repository} onChange={(e) => setRepository(e.target.value)}>
+              <option value="">None — build from the data alone</option>
+              {repos.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.domain} · {r.subdomain} ({r.concepts} concepts)
+                </option>
+              ))}
+            </select>
+            <span className="field__hint">A thing the foundation recognises gets the approved industry
+              definition, marked as standard knowledge rather than an AI guess.</span>
+          </label>
+          <label className="field">
+            <span className="field__label">Your business glossary (optional)</span>
+            <textarea className="input input--area" rows={4} value={glossary}
+              placeholder={"One term per line, e.g.\nFormula (recipe): Our master recipe, locked after sign-off.\nSupplier | vendor | An approved partner on our qualified list."}
+              onChange={(e) => setGlossary(e.target.value)} />
+            <span className="field__hint">Your own definitions win over the industry standard, marked
+              as &ldquo;Your documents&rdquo;. A person&rsquo;s later edit still wins over everything.</span>
+          </label>
         </div>
         <AiLine ai={ai} />
         {error ? <Callout tone="danger" title="Could not build">{error}</Callout> : null}

@@ -17,6 +17,8 @@ export const SET_BY: Record<OntoSetBy, string> = {
   metadata: 'Your metadata',
   ai: 'AI',
   engine: 'Engine',
+  standard: 'Industry standard',
+  customer: 'Your documents',
 }
 
 /** Share of fields the data confirmed, as a whole percentage. */

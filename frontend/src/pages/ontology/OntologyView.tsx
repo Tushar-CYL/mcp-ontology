@@ -511,6 +511,12 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
               ? <input className="input" value={name} aria-label="Name" onChange={(e) => setName(e.target.value)} />
               : <h2>{thing.name}</h2>}
             <span className={cx('term__status', status.cls)}>{status.label}</span>
+            {thing.by ? (
+              <span className={cx('term__source', thing.by === 'standard' && 'is-standard')}
+                title={`Where this definition came from: ${SET_BY[thing.by] ?? thing.by}`}>
+                {SET_BY[thing.by] ?? thing.by}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="term__actions">

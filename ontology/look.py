@@ -13,19 +13,32 @@ import re
 # Checked in order: the first match wins, so "Order Line" is a line and
 # "Order Review" a review before either is taken for an order.
 _RULES: list[tuple[str, tuple[str, ...]]] = [
-    ("line", ("line", "item", "position", "detail")),
+    ("line", ("line", "item", "position")),
     ("review", ("review", "rating", "feedback", "survey")),
     ("payment", ("payment", "transaction", "receipt", "refund")),
+    # CPG / manufacturing terms, checked before the generic product/store rules.
+    ("quality", ("quality", "qc", "inspection", "defect", "check")),
+    ("result", ("result", "measurement", "reading")),
+    ("trial", ("trial", "experiment", "assay", "evaluation")),
+    ("formula", ("formula", "recipe", "formulation")),
+    ("ingredient", ("ingredient", "inci")),
+    ("material", ("material", "substance", "compound", "raw")),
+    ("batch", ("batch", "lot")),
+    ("package", ("packaging", "package", "carton", "bottle")),
+    ("brand", ("brand",)),
+    ("category", ("category", "segment", "class", "taxonomy")),
+    ("factory", ("plant", "factory", "facility")),
     ("order", ("order", "sale", "sales", "purchase", "booking", "quote", "quotation")),
-    ("document", ("invoice", "bill", "billing", "credit note", "contract", "document")),
+    ("document", ("invoice", "bill", "billing", "contract", "document", "specification",
+                  "spec", "claim", "certificate", "detail")),
     ("person", ("customer", "client", "person", "people", "user", "employee", "patient",
                 "member", "contact", "account", "partner", "staff", "doctor")),
-    ("store", ("seller", "vendor", "supplier", "store", "shop", "merchant", "plant", "company")),
-    ("product", ("product", "material", "sku", "article", "goods", "part", "catalog")),
+    ("store", ("seller", "vendor", "supplier", "store", "shop", "merchant", "company")),
+    ("product", ("product", "sku", "article", "goods", "part", "catalog")),
     ("place", ("geolocation", "location", "address", "zip", "postal", "city", "country",
                "region", "site", "warehouse", "geo")),
     ("device", ("sensor", "device", "machine", "meter", "asset", "equipment")),
-    ("event", ("event", "visit", "appointment", "shipment", "delivery", "reading", "log")),
+    ("event", ("event", "visit", "appointment", "shipment", "delivery", "log")),
 ]
 ICONS = tuple(sorted({icon for icon, _ in _RULES} | {"thing"}))
 

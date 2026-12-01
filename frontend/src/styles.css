@@ -6546,3 +6546,9 @@ textarea.mono {
   .term-grid > div { border-bottom: 1px solid var(--border); }
   .term-grid > div:nth-child(4n) { border-right: 0; }
 }
+
+/* Provenance chip on the thing detail: where the definition came from.
+   Neutral by default; "Industry standard" carries the EY accent. */
+.term__source { display: inline-flex; align-items: center; font-size: 0.78rem; font-weight: 600;
+  padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--muted); }
+.term__source.is-standard { color: var(--accent-ink, #1a1a22); background: var(--accent); border-color: var(--accent); }

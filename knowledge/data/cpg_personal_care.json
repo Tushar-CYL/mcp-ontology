@@ -1,0 +1,177 @@
+{
+  "domain": "CPG",
+  "function": "Innovate & Develop",
+  "subdomain": "Formulation Development",
+  "version": 1,
+  "source": "standard",
+  "description": "Reusable CPG personal-care reference terminology covering R&D / Formulation and the surrounding Product, Sourcing and Manufacturing concepts. Platform-maintained; a customer may extend it, but these approved concepts stay the standard baseline.",
+  "concepts": [
+    {
+      "id": "cpg.brand",
+      "term": "Brand",
+      "synonyms": ["brand name", "label"],
+      "definition": "A named range of products a company markets under one identity.",
+      "owner": "Marketing",
+      "relationships": []
+    },
+    {
+      "id": "cpg.category",
+      "term": "Category",
+      "synonyms": ["product category", "segment", "class"],
+      "definition": "A grouping of products that serve a similar consumer need, such as Shampoo or Body Lotion.",
+      "owner": "Category Management",
+      "relationships": []
+    },
+    {
+      "id": "cpg.product",
+      "term": "Product",
+      "synonyms": ["sku", "finished good", "item", "stock keeping unit"],
+      "definition": "A sellable finished consumer good identified by a unique SKU, belonging to a brand and a category.",
+      "owner": "Product Management",
+      "relationships": [
+        {"predicate": "belongs_to", "target": "cpg.brand"},
+        {"predicate": "classified_as", "target": "cpg.category"}
+      ]
+    },
+    {
+      "id": "cpg.formula",
+      "term": "Formula",
+      "synonyms": ["formulation", "recipe", "formula sheet", "bill of materials"],
+      "definition": "The approved, versioned recipe for a product: the ingredients and their proportions needed to make it.",
+      "owner": "R&D",
+      "relationships": [
+        {"predicate": "belongs_to", "target": "cpg.product"},
+        {"predicate": "contains", "target": "cpg.ingredient"}
+      ]
+    },
+    {
+      "id": "cpg.ingredient",
+      "term": "Ingredient",
+      "synonyms": ["inci", "component", "constituent"],
+      "definition": "A substance used in a formula, declared by its INCI or common name and serving a defined function such as surfactant or humectant.",
+      "owner": "R&D",
+      "relationships": [
+        {"predicate": "derived_from", "target": "cpg.raw_material"}
+      ]
+    },
+    {
+      "id": "cpg.formula_ingredient",
+      "term": "Formula Ingredient",
+      "synonyms": ["formula composition", "recipe line", "ingredient usage"],
+      "definition": "One ingredient's inclusion in a formula, with its percentage and the phase it is added in.",
+      "owner": "R&D",
+      "relationships": [
+        {"predicate": "part_of", "target": "cpg.formula"},
+        {"predicate": "uses", "target": "cpg.ingredient"}
+      ]
+    },
+    {
+      "id": "cpg.raw_material",
+      "term": "Raw Material",
+      "synonyms": ["material", "substance", "input material"],
+      "definition": "A purchased chemical, extract or compound supplied by a vendor, from which ingredients are prepared.",
+      "owner": "Procurement",
+      "relationships": [
+        {"predicate": "sourced_from", "target": "cpg.supplier"}
+      ]
+    },
+    {
+      "id": "cpg.supplier",
+      "term": "Supplier",
+      "synonyms": ["vendor", "material supplier", "trading partner"],
+      "definition": "An external organisation that supplies raw materials, carrying a country, a risk rating and an approval status.",
+      "owner": "Procurement",
+      "relationships": []
+    },
+    {
+      "id": "cpg.specification",
+      "term": "Specification",
+      "synonyms": ["spec", "product specification", "quality specification"],
+      "definition": "An approved target or limit a product must meet, such as pH range, viscosity or fill weight.",
+      "owner": "Quality",
+      "relationships": [
+        {"predicate": "constrains", "target": "cpg.product"}
+      ]
+    },
+    {
+      "id": "cpg.trial",
+      "term": "Trial",
+      "synonyms": ["experiment", "lab trial", "study", "evaluation"],
+      "definition": "A test run on a formula, such as a stability, efficacy or sensory trial, that records an outcome.",
+      "owner": "R&D",
+      "relationships": [
+        {"predicate": "evaluates", "target": "cpg.formula"}
+      ]
+    },
+    {
+      "id": "cpg.trial_result",
+      "term": "Trial Result",
+      "synonyms": ["test result", "measurement", "reading", "trial measurement"],
+      "definition": "A single measured value from a trial, such as viscosity or pH, with its pass or fail judgement.",
+      "owner": "R&D",
+      "relationships": [
+        {"predicate": "measured_in", "target": "cpg.trial"}
+      ]
+    },
+    {
+      "id": "cpg.packaging_component",
+      "term": "Packaging Component",
+      "synonyms": ["pack component", "packaging", "primary pack"],
+      "definition": "A physical part of a product's packaging, such as a bottle, cap or carton, with its material and recyclability.",
+      "owner": "Packaging",
+      "relationships": [
+        {"predicate": "packs", "target": "cpg.product"}
+      ]
+    },
+    {
+      "id": "cpg.claim",
+      "term": "Claim",
+      "synonyms": ["product claim", "marketing claim", "label claim"],
+      "definition": "A stated benefit or property of a product, such as 'paraben free', with an approval status and a claim type.",
+      "owner": "Regulatory",
+      "relationships": [
+        {"predicate": "made_about", "target": "cpg.product"}
+      ]
+    },
+    {
+      "id": "cpg.plant",
+      "term": "Plant",
+      "synonyms": ["factory", "manufacturing site", "facility"],
+      "definition": "A manufacturing site where products are made, located in a country.",
+      "owner": "Manufacturing",
+      "relationships": []
+    },
+    {
+      "id": "cpg.production_order",
+      "term": "Production Order",
+      "synonyms": ["work order", "manufacturing order", "mfg order"],
+      "definition": "An instruction to make a given quantity of a product at a plant, with a date and a status.",
+      "owner": "Manufacturing",
+      "relationships": [
+        {"predicate": "produces", "target": "cpg.product"},
+        {"predicate": "runs_at", "target": "cpg.plant"}
+      ]
+    },
+    {
+      "id": "cpg.batch",
+      "term": "Batch",
+      "synonyms": ["lot", "production batch", "manufacturing batch"],
+      "definition": "A discrete quantity of product made in one run against a production order and a formula, with a disposition such as released or rejected.",
+      "owner": "Manufacturing",
+      "relationships": [
+        {"predicate": "fulfils", "target": "cpg.production_order"},
+        {"predicate": "made_to", "target": "cpg.formula"}
+      ]
+    },
+    {
+      "id": "cpg.quality_check",
+      "term": "Quality Check",
+      "synonyms": ["quality control", "qc", "inspection", "quality test"],
+      "definition": "A quality test performed on a batch, comparing a measured value against a specification's limits to pass or fail it.",
+      "owner": "Quality",
+      "relationships": [
+        {"predicate": "checks", "target": "cpg.batch"}
+      ]
+    }
+  ]
+}
