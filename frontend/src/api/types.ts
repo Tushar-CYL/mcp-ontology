@@ -1158,6 +1158,16 @@ export interface OntoBuildRequest {
 }
 
 /** A reference terminology repository offered at ontology creation. */
+export interface OntoAlignment {
+  repository: string | null
+  concepts_matched: number
+  concepts_total: number
+  links_expected: number
+  links_present: number
+  links_missing: Array<{ predicate: string; from: string; to: string; text: string }>
+  fit_pct: number | null
+}
+
 export interface KnowledgeRepository {
   name: string
   domain: string

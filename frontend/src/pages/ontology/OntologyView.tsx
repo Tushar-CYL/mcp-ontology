@@ -54,6 +54,7 @@ export function OntologyView({ view, tab, onTab, onChange }: {
           ))}
       </nav>
 
+      {tab === 'overview' && !selected ? <KnowledgeFoundation view={view} /> : null}
       {tab === 'overview' ? (
         <Explorer view={view} selected={selected} onSelect={setSelected}
           onlyConflicts={onlyConflicts} onOnlyConflicts={setOnlyConflicts} onChange={onChange} />
@@ -104,6 +105,50 @@ function Explorer({ view, selected, onSelect, onlyConflicts, onOnlyConflicts, on
         </div>
       ) : null}
     </>
+  )
+}
+
+/** Where this ontology's meanings came from, and how well it fits the industry
+ *  model it was built from. Only shown when a reference foundation was used. */
+function KnowledgeFoundation({ view }: { view: View }) {
+  const align = useAsync((signal) => api.ontoAlignment(view.id, signal), [view.id, view.version])
+  const counts = view.things.reduce((acc, t) => {
+    acc[t.by] = (acc[t.by] ?? 0) + 1
+    return acc
+  }, {} as Record<string, number>)
+  const order: Array<{ by: OntoThing['by']; cls?: string }> = [
+    { by: 'customer', cls: 'is-customer' }, { by: 'standard', cls: 'is-standard' },
+    { by: 'you' }, { by: 'ai' }, { by: 'engine' }, { by: 'metadata' },
+  ]
+  const shown = order.filter((o) => counts[o.by])
+  const fit = align.data
+  // Nothing to show unless a foundation was used or there are provenance sources.
+  if (!fit?.repository && !counts.standard && !counts.customer) return null
+  return (
+    <section className="kfound" aria-label="Knowledge foundation">
+      <div className="kfound__row">
+        <span className="kfound__label">Where the meanings came from</span>
+        <div className="kfound__chips">
+          {shown.map((o) => (
+            <span key={o.by} className={cx('kfound__chip', o.cls)}>
+              <b>{counts[o.by]}</b> {SET_BY[o.by] ?? o.by}
+            </span>
+          ))}
+        </div>
+      </div>
+      {fit?.repository && fit.fit_pct != null ? (
+        <div className="kfound__row">
+          <span className="kfound__label">Fits the {fit.repository} model</span>
+          <div className="kfound__fit">
+            <span className={cx('kfound__pct', fit.fit_pct >= 80 ? 'is-ok' : 'is-warn')}>{fit.fit_pct}%</span>
+            <span className="muted">{fit.links_present} of {fit.links_expected} standard relationships present</span>
+            {fit.links_missing.length ? (
+              <span className="kfound__missing">Missing: {fit.links_missing.map((m) => m.text).join(' · ')}</span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </section>
   )
 }
 

@@ -6552,3 +6552,20 @@ textarea.mono {
 .term__source { display: inline-flex; align-items: center; font-size: 0.78rem; font-weight: 600;
   padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--muted); }
 .term__source.is-standard { color: var(--accent-ink, #1a1a22); background: var(--accent); border-color: var(--accent); }
+
+/* Knowledge foundation summary: provenance of the meanings + fit to the model. */
+.kfound { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.kfound__row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.kfound__label { font-size: 0.74rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); min-width: 190px; }
+.kfound__chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.kfound__chip { font-size: 0.82rem; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--ink-soft); }
+.kfound__chip b { color: var(--ink); }
+.kfound__chip.is-standard { background: var(--accent); color: var(--accent-ink, #1a1a22); border-color: var(--accent); }
+.kfound__chip.is-standard b { color: var(--accent-ink, #1a1a22); }
+.kfound__chip.is-customer { border-color: var(--teal); color: var(--teal); }
+.kfound__chip.is-customer b { color: var(--teal); }
+.kfound__fit { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 0.86rem; }
+.kfound__pct { font-size: 1.15rem; font-weight: 800; }
+.kfound__pct.is-ok { color: var(--teal); }
+.kfound__pct.is-warn { color: var(--amber); }
+.kfound__missing { font-size: 0.8rem; color: var(--amber); }

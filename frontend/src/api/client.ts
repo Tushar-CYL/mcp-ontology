@@ -7,6 +7,7 @@ import type {
   OntoAsk,
   OntoBuildRequest,
   KnowledgeRepository,
+  OntoAlignment,
   OntoContextResult,
   OntoSuggestions,
   OntoReviewQueue,
@@ -582,6 +583,9 @@ export const api = {
     request<OntoListResponse>('/onto', { signal, timeoutMs: 30_000 }),
 
   /** Connect data (+ optional metadata) and build an ontology: a job. */
+  ontoAlignment: (oid: string, signal?: AbortSignal) =>
+    request<OntoAlignment>(`/knowledge/${encodeURIComponent(oid)}/alignment`, { signal }),
+
   knowledgeRepositories: (signal?: AbortSignal) =>
     request<{ repositories: KnowledgeRepository[] }>(`/knowledge/repositories`, { signal }),
 
