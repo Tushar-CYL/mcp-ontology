@@ -511,7 +511,8 @@ def _start_scheduler(platform, stop: "threading.Event"):
         from ontology import refresh
         while not stop.wait(every):
             try:
-                if not platform.warming:
+                busy = any(j.get("status") == "running" for j in platform.jobs.values())
+                if not platform.warming and not busy:
                     for done in refresh.tick(platform.layer, client_factory=ai_client):
                         logger.info("scheduled refresh %s: %s", done["ontology"], done.get("action"))
             except Exception:                         # noqa: BLE001 - the scheduler never dies

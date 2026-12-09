@@ -22,6 +22,7 @@ import os
 
 import json
 import threading
+import time
 from pathlib import Path
 
 SCHEMA = """
@@ -367,15 +368,31 @@ class Graph:
         return True
 
     # ------------------------------------------------------------ basics
+    def _run(self, work):
+        """Run `work()` (which uses self.con) under the lock, waiting out a
+        transient 'connection is busy with another call'. DuckDB refuses a
+        concurrent call instead of queueing it; a background job (a scheduled
+        refresh, a reopen) can touch the connection for a moment, so we wait
+        briefly and retry rather than fail. The whole execute+fetch happens
+        inside the lock, so a cursor is never read after the lock is released."""
+        delay = 0.05
+        for attempt in range(6):
+            with self.lock:
+                try:
+                    return work()
+                except Exception as exc:              # noqa: BLE001
+                    if "busy with another call" not in str(exc) or attempt == 5:
+                        raise
+            time.sleep(delay)
+            delay = min(delay * 2, 1.0)
+
     def sql(self, q: str, args: list | None = None) -> list[tuple]:
-        with self.lock:
-            return self.con.execute(q, args or []).fetchall()
+        return self._run(lambda: self.con.execute(q, args or []).fetchall())
 
     def one(self, q: str, args: list | None = None):
         """One scalar value. The whole result is consumed: leaving a result
         open on the shared connection is what produces the busy error."""
-        with self.lock:
-            rows = self.con.execute(q, args or []).fetchall()
+        rows = self._run(lambda: self.con.execute(q, args or []).fetchall())
         return rows[0][0] if rows else None
 
     def query_with_columns(self, q: str,
@@ -387,11 +404,10 @@ class Graph:
         with a bare `con.execute` would bypass the lock and can collide with a
         tab that is reading at the same moment.
         """
-        with self.lock:
+        def work():
             cursor = self.con.execute(q, args or [])
-            columns = [d[0] for d in cursor.description]
-            rows = cursor.fetchall()
-        return columns, rows
+            return [d[0] for d in cursor.description], cursor.fetchall()
+        return self._run(work)
 
     def close(self) -> None:
         with self.lock:

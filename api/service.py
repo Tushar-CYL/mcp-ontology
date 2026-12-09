@@ -133,6 +133,11 @@ class MiddleLayer:
         self._readiness: dict[str, tuple[float, dict]] = {}
         self._readiness_lock = threading.Lock()
         self._reopen_lock = threading.Lock()
+        # Only one build/refresh may mutate the graph at a time. Two at once
+        # (e.g. a user build and a scheduled refresh) would call the same DuckDB
+        # connection from two threads ("connection is busy with another call").
+        # Reads (graph.sql, under the graph's own lock) still interleave freely.
+        self._build_lock = threading.RLock()
         self._clock = time.monotonic
 
     # ---------------------------------------------------------- sources
@@ -145,6 +150,10 @@ class MiddleLayer:
         the ontology, now and on every later start.
         """
         say = progress or (lambda _line: None)
+        with self._build_lock:                 # serialise graph mutations (see __init__)
+            return self._add_source(origin, source, rebuild, say)
+
+    def _add_source(self, origin, source, rebuild, say) -> dict:
         say("reading the source")
         sig = None if rebuild else _open_signature(origin)
         cached = _open_cache_get(self.graph, sig) if sig else None
