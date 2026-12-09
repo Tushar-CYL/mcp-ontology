@@ -55,79 +55,13 @@ def _graph_sets(layer, oid: str) -> dict:
     return out
 
 
-def _same_database(graph) -> bool:
-    """True when the graph lives in the same Postgres database as the metrics
-    (the normal setup): then views can read it directly, with no copy."""
-    from backend.app.db import duck
-    if duck.enabled() or not getattr(graph, "pg_schema", None):
-        return False                 # the embedded database is its own file: rows are copied
-    try:
-        from urllib.parse import urlparse
-
-        from backend.app.config import database_url
-        from knowledge_graph.pg_store import pg_url
-        a, b = urlparse(pg_url()), urlparse(database_url())
-        return (a.hostname, a.port, a.path) == (b.hostname, b.port, b.path)
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _views_over_graph(g, oid: str, sets: dict) -> dict:
-    """src_<oid>.<table> as views onto the graph's own tables — no copy."""
-    schema = schema_name(oid)
-    counts: dict[str, int] = {}
-    with connect() as con:
-        _ensure_registry(con)
-        con.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
-        con.execute(f'CREATE SCHEMA "{schema}"')
-        for table, ref in sets.items():
-            with g.lock:
-                desc = g.sql(f"DESCRIBE SELECT * FROM {ref}")
-                n = g.one(f"SELECT count(*) FROM {ref}") or 0
-            keep = [str(r[0]) for r in desc if not str(r[0]).startswith("__")]
-            if not keep:
-                continue
-            used: dict = {}
-            select = []
-            for c in keep:
-                alias = _ident(c)
-                while alias in used:
-                    alias += "_"
-                used[alias] = True
-                # every column as text, exactly as the copied tables had it
-                select.append(f'CAST("{c.replace(chr(34), chr(34) * 2)}" AS text) AS "{alias}"')
-            target = f'"{g.pg_schema}".{ref}' if "." not in ref else ref
-            con.execute(f'CREATE VIEW "{schema}"."{table}" AS SELECT {", ".join(select)} FROM {target}')
-            counts[table] = int(n)
-        try:
-            con.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO reporting_ro')
-            con.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA "{schema}" TO reporting_ro')
-        except Exception:  # noqa: BLE001
-            pass
-        con.execute(
-            "INSERT INTO app.data_source (source_id, schema_name, origin, tables) "
-            "VALUES (%s, %s, %s, %s::jsonb) ON CONFLICT (source_id) DO UPDATE SET "
-            "schema_name = EXCLUDED.schema_name, origin = EXCLUDED.origin, "
-            "tables = EXCLUDED.tables, loaded_at = now()",
-            [oid, schema, f"graph-view:{g.pg_schema}", json.dumps(counts)])
-        con.commit()
-    return counts
-
-
 def materialize(layer, oid: str) -> dict:
-    """Expose the ontology's graph tables to the metric layer as src_<oid>,
-    then build its ontology + metrics. On Postgres (same database) these are
-    views onto the graph — no second copy; otherwise the rows are copied."""
+    """Copy the ontology's graph tables into the reporting database as src_<oid>
+    (every column text), then build its ontology + metrics."""
     g = layer.graph
     sets = _graph_sets(layer, oid)
     if not sets:
         raise ValueError(f"ontology {oid!r} has no graph tables to materialise")
-    if _same_database(g):
-        counts = _views_over_graph(g, oid, sets)
-        build_ontology(oid)
-        metrics = build_metrics(oid)
-        return {"ontology": oid, "tables": len(counts), "rows": sum(counts.values()),
-                "metrics": metrics["metrics"], "mode": "views"}
     schema = schema_name(oid)
     counts: dict[str, int] = {}
     with connect() as con:
@@ -153,11 +87,6 @@ def materialize(layer, oid: str) -> dict:
                 for row in rows:
                     cp.write_row([None if v is None else str(v) for v in row])
             counts[table] = len(rows)
-        try:
-            con.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO reporting_ro')
-            con.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA "{schema}" TO reporting_ro')
-        except Exception:  # noqa: BLE001
-            pass
         con.execute(
             "INSERT INTO app.data_source (source_id, schema_name, origin, tables) "
             "VALUES (%s, %s, %s, %s::jsonb) ON CONFLICT (source_id) DO UPDATE SET "

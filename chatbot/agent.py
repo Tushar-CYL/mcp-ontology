@@ -286,21 +286,6 @@ def _compose(client, question: str, pack: dict, sql_result: dict, history: list)
     )
 
 
-def _postgres_checkpointer():
-    """LangGraph short-term checkpointer on PostgreSQL (falls back to None)."""
-    try:
-        from langgraph.checkpoint.postgres import PostgresSaver
-        from chatbot.db import database_url, ensure_database
-        ensure_database()
-        # From-connstring context manager keeps a pool for the checkpointer.
-        cm = PostgresSaver.from_conn_string(database_url())
-        saver = cm.__enter__()
-        saver.setup()
-        return saver, cm
-    except Exception:  # noqa: BLE001
-        return None, None
-
-
 def answer(layer, ontology_id: str, question: str, client=None, version: int | None = None,
            max_rows: int = 50, *, user_key: str = "anonymous",
            session_id: str | None = None) -> dict:
@@ -357,26 +342,8 @@ def answer(layer, ontology_id: str, question: str, client=None, version: int | N
     g.add_edge("gather", "compose")
     g.add_edge("compose", END)
 
-    # Checkpoint setup opens Postgres and runs DDL on every question.
-    # That blocked Chat with Data on "Checking...". Resume support belongs
-    # on the v2 supervisor, not this request path.
-    checkpointer, cp_cm = None, None
-    try:
-        app = g.compile()
-        payload = {"ontology_id": ontology_id, "question": question}
-        if checkpointer:
-            final = app.invoke(
-                payload,
-                config={"configurable": {"thread_id": f"{ontology_id}:{sid}"}},
-            )
-        else:
-            final = app.invoke(payload)
-    finally:
-        if cp_cm is not None:
-            try:
-                cp_cm.__exit__(None, None, None)
-            except Exception:  # noqa: BLE001
-                pass
+    app = g.compile()
+    final = app.invoke({"ontology_id": ontology_id, "question": question})
 
     out = final.get("answer") or ChatAnswer().to_api(ontology_id=ontology_id, question=question)
     out["session_id"] = sid

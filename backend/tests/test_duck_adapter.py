@@ -17,14 +17,13 @@ from backend.app.db import duck
 
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
-    monkeypatch.setenv("STRATA_APP_DB", "duckdb")
     monkeypatch.setenv("STRATA_DB_PATH", str(tmp_path / "strata.duckdb"))
     duck.reset()
     yield tmp_path / "strata.duckdb"
     duck.reset()
 
 
-def test_the_schema_comes_from_the_real_migrations(db):
+def test_the_schema_is_created_from_schema_sql(db):
     with duck.connect() as con:
         have = {(r["table_schema"], r["table_name"]) for r in con.execute(
             "SELECT table_schema, table_name FROM information_schema.tables").fetchall()}
@@ -32,7 +31,10 @@ def test_the_schema_comes_from_the_real_migrations(db):
               ("app", "report_instance"), ("audit", "query_log"),
               ("ontology", "ontology_class"), ("ontology", "ontology_property"),
               ("semantic", "metric_definition"), ("semantic", "glossary_term"),
-              ("analytics", "brand"), ("semantic", "v_brand"), ("app", "data_source")]:
+              ("analytics", "brand"), ("semantic", "v_brand"), ("app", "data_source"),
+              ("graph", "concept_node"), ("graph", "concept_edge"), ("main", "chat_sessions"),
+              ("main", "chat_turns"), ("main", "long_term_memory"), ("main", "chat_preferences"),
+              ("main", "chat_audit")]:
         assert t in have, f"{t} missing"
     # run again: creating the schema twice changes nothing
     duck.reset()
@@ -144,16 +146,6 @@ def test_cosine_search_over_glossary_embeddings(db):
     assert rows[0]["score"] > rows[1]["score"] and 0.9 < rows[0]["score"] <= 1.0
 
 
-def test_postgres_only_statements_are_harmless(db):
-    with duck.connect() as con:
-        con.execute("SELECT set_config('app.current_tenant_id', %s, true)", ["default"])
-        con.execute("SET LOCAL statement_timeout = '15s'")
-        con.execute("LOAD 'age'")
-        con.execute('SET search_path = ag_catalog, "$user", public')
-        con.execute('GRANT SELECT ON ALL TABLES IN SCHEMA "app" TO reporting_ro')
-        assert con.execute("SELECT 1 AS one").fetchone()["one"] == 1
-
-
 def test_concurrent_connections_do_not_break_each_other(db):
     import concurrent.futures as cf
 
@@ -189,7 +181,6 @@ def test_the_read_only_runner_refuses_writes_and_other_tables(db):
 def test_the_file_may_be_named_like_a_schema(tmp_path, monkeypatch, filename):
     """DuckDB names a catalog after its file; `app.duckdb` used to make every
     `app.` table ambiguous."""
-    monkeypatch.setenv("STRATA_APP_DB", "duckdb")
     monkeypatch.setenv("STRATA_DB_PATH", str(tmp_path / filename))
     duck.reset()
     try:

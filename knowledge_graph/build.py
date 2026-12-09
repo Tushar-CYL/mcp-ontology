@@ -425,9 +425,6 @@ def build(graph, schema: Schema, onto: Ontology, source: str = "",
     `Graph.writer`): readers are never blocked and see the previous data
     until the new data commits; a failed build rolls back completely.
     """
-    from knowledge_graph.store import backend as _backend
-    if _backend() == "postgres" and getattr(graph, "pg_schema", None):
-        return _build_pg(graph, schema, onto, source, echo, progress)
     writer = graph.writer() if hasattr(graph, "writer") else graph
     if writer is graph:
         with graph.lock:
@@ -654,8 +651,6 @@ def clear_source(graph, source: str, drop_tables: bool = True) -> None:
     if not source:
         return
     slug = source_slug(source)
-    if getattr(graph, "pg_schema", None):
-        _drop_source_partitions(graph, source)          # instant on Postgres
     graph.con.execute("DELETE FROM edges WHERE source_id = ?", [source])
     graph.con.execute("DELETE FROM nodes WHERE source_id = ?", [source])
     graph.con.execute("DELETE FROM classes WHERE source_id = ?", [source])

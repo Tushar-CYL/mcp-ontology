@@ -393,10 +393,6 @@ class Graph:
     def close(self) -> None:
         with self.lock:
             self.con.close()
-        # An in-memory graph on Postgres is a throw-away schema: drop it.
-        if getattr(self, "ephemeral", False):
-            from knowledge_graph.pg_store import drop_schema, pg_url
-            drop_schema(pg_url(), self.pg_schema)
 
     # ---------------------------------------------------------- sources
     def sources(self) -> list[dict]:
@@ -917,63 +913,13 @@ def memory_settings(total_bytes: int | None = None, cores: int | None = None) ->
 
 
 def backend() -> str:
-    """Which database holds the graph: ``postgres`` (the default — Strata keeps
-    everything in one Postgres) or ``duckdb`` (legacy, only for reading an old
-    graph file during migration)."""
-    return (os.environ.get("STRATA_GRAPH_BACKEND") or "duckdb").strip().lower()
-
-
-_PARTITIONED_DDL = (
-    "CREATE TABLE nodes (id BIGINT NOT NULL, class SMALLINT NOT NULL, nkey VARCHAR NOT NULL,"
-    " source_id VARCHAR NOT NULL DEFAULT '', props JSON,"
-    " PRIMARY KEY (source_id, id), UNIQUE (source_id, class, nkey)) PARTITION BY LIST (source_id)",
-    "CREATE UNLOGGED TABLE nodes__default PARTITION OF nodes DEFAULT",
-    "CREATE INDEX nodes_id_idx ON nodes (id)",
-    "CREATE TABLE edges (src BIGINT NOT NULL, rel SMALLINT NOT NULL, dst BIGINT NOT NULL,"
-    " source_id VARCHAR NOT NULL DEFAULT '',"
-    " valid_from TIMESTAMP NOT NULL DEFAULT '-infinity', valid_to TIMESTAMP,"
-    " PRIMARY KEY (source_id, src, rel, dst, valid_from)) PARTITION BY LIST (source_id)",
-    "CREATE UNLOGGED TABLE edges__default PARTITION OF edges DEFAULT",
-    "CREATE INDEX edges_dst_idx ON edges (dst)",
-    "CREATE INDEX edges_src_rel_idx ON edges (source_id, rel)",
-)
-
-
-def _partition_graph_tables(graph: "Graph", schema: str) -> None:
-    """On Postgres, nodes and edges are partitioned by source.
-
-    Each source's graph is its own partition: a build fills a new one in
-    parallel and swaps it in atomically, and removing a source is instant.
-    The partitions are unlogged - the graph is always rebuildable from the
-    sources, and build.is_current notices an emptied partition and rebuilds.
-    A graph from before this layout is converted once (its rows are rebuilt).
-    """
-    kind = graph.one(
-        "SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE n.nspname = ? AND c.relname = 'nodes'", [schema])
-    if kind == "p":
-        return
-    graph.con.execute("DROP TABLE IF EXISTS edges CASCADE")
-    graph.con.execute("DROP TABLE IF EXISTS nodes CASCADE")
-    for stmt in _PARTITIONED_DDL:
-        graph.con.execute(stmt)
+    """The graph lives in an embedded DuckDB file."""
+    return "duckdb"
 
 
 def open_graph(path: str | Path | None = None) -> Graph:
-    """Open or create a graph. No path means in-memory (a throw-away schema
-    on Postgres), for tests.
-
-    On Postgres, one graph is one schema named after the path; on the legacy
-    DuckDB backend, a file that spills to `<file>.tmp` under memory pressure.
-    """
-    if backend() == "postgres":
-        from knowledge_graph.pg_store import PgConnection, pg_url, schema_for
-        schema = schema_for(path)
-        graph = Graph(PgConnection(pg_url(), schema))
-        _partition_graph_tables(graph, schema)
-        graph.pg_schema = schema
-        graph.ephemeral = path is None
-        return graph
+    """Open or create a graph. No path means in-memory, for tests. The file
+    spills to `<file>.tmp` under memory pressure."""
     import duckdb
     if path is None:
         con = duckdb.connect(":memory:")

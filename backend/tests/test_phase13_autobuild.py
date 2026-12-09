@@ -9,7 +9,6 @@ import sqlite3
 import pytest
 
 from api.service import MiddleLayer
-from backend.app.db import duck
 from backend.app.db.engine import connect
 from backend.app.ingest.from_graph import ensure_metrics, has_metrics
 from backend.app.ingest.source_loader import drop_source
@@ -93,29 +92,3 @@ def test_concurrent_selects_build_once_without_error(built):
     assert not errs and build_error(oid) is None
     assert results.count(True) == 1           # exactly one real build
     assert has_metrics(oid)
-
-
-@pytest.mark.skipif(duck.enabled(), reason="views over the graph need Postgres; DuckDB copies the rows")
-def test_on_postgres_the_metrics_read_the_graph_through_views(tmp_path, monkeypatch):
-    """Graph and metrics in one Postgres database: no second copy of the data."""
-    from backend.app.config import database_url
-    from backend.app.ingest.from_graph import materialize
-    monkeypatch.setenv("STRATA_GRAPH_BACKEND", "postgres")
-    monkeypatch.setenv("STRATA_GRAPH_PG", database_url())
-    layer = MiddleLayer(None)                 # throw-away graph schema
-    oid = None
-    try:
-        layer.add_source(str(_make_shop(tmp_path / "shop.db")), source="shop")
-        oid = simple.create_and_build(layer, "Shop View", ["shop"], client=None)["ontology"]
-        info = materialize(layer, oid)
-        assert info["mode"] == "views" and info["metrics"] >= 2
-        with connect() as con:
-            kinds = {r["table_type"] for r in con.execute(
-                "SELECT table_type FROM information_schema.tables WHERE table_schema = %s",
-                ["src_" + oid.replace("-", "_")]).fetchall()}
-        assert kinds == {"VIEW"}                  # views, not copied tables
-        assert len(requirements(oid)["metrics"]) >= 2
-    finally:
-        if oid:
-            drop_source(oid)
-        layer.graph.close()

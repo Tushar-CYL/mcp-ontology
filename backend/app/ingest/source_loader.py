@@ -75,12 +75,6 @@ def load_source(folder: str | Path, source: str) -> dict:
                     cp.write(chunk)
             n = con.execute(f'SELECT count(*) AS n FROM "{schema}"."{tname}"').fetchone()["n"]
             tables[tname] = int(n)
-        # the read-only query role must be able to read the new source
-        try:
-            con.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO reporting_ro')
-            con.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA "{schema}" TO reporting_ro')
-        except Exception:  # noqa: BLE001 - role may not exist in a bare DB
-            pass
         con.execute(
             "INSERT INTO app.data_source (source_id, schema_name, origin, tables) "
             "VALUES (%s, %s, %s, %s::jsonb) "

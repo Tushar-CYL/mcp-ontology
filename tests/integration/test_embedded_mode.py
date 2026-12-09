@@ -24,9 +24,6 @@ H = {"x-strata-user": CREATOR}
 def embedded(tmp_path, monkeypatch):
     monkeypatch.delenv("STRATA_API_TOKENS", raising=False)
     monkeypatch.setenv("STRATA_DATA_ROOTS", "")
-    monkeypatch.setenv("STRATA_GRAPH_BACKEND", "duckdb")
-    monkeypatch.setenv("STRATA_APP_DB", "duckdb")
-    monkeypatch.setenv("STRATA_GRAPH_PG", "postgresql://nobody:none@127.0.0.1:1/none")
     monkeypatch.setenv("STRATA_DB_PATH", str(tmp_path / "app.duckdb"))      # a schema's name on purpose
     from backend.app.db import duck
     duck.reset()

@@ -1,14 +1,20 @@
-"""PostgreSQL chat memory: sessions, turns, preferences, long-term facts, audit.
-
-Replaces the previous DuckDB `chat_memory.duckdb` store.
-"""
+"""Chat memory on DuckDB: sessions, turns, preferences, long-term facts, audit."""
 
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 from chatbot.db import connect, init_schema
+
+
+def _is_uuid(text: str) -> bool:
+    try:
+        uuid.UUID(str(text))
+        return True
+    except ValueError:
+        return False
 
 
 class ChatMemory:
@@ -18,7 +24,7 @@ class ChatMemory:
 
     def ensure_session(self, ontology_id: str, session_id: str | None = None) -> str:
         with connect() as con:
-            if session_id:
+            if session_id and _is_uuid(session_id):
                 row = con.execute(
                     "SELECT id FROM chat_sessions WHERE id = %s::uuid", [session_id]
                 ).fetchone()
@@ -44,7 +50,7 @@ class ChatMemory:
                     SELECT role, content, meta, created_at AS ts
                     FROM chat_turns
                     WHERE session_id = %s::uuid
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT %s
                     """,
                     [session_id, int(limit)],
@@ -55,7 +61,7 @@ class ChatMemory:
                     SELECT role, content, meta, created_at AS ts
                     FROM chat_turns
                     WHERE ontology_id = %s AND user_key = %s
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT %s
                     """,
                     [ontology_id, self.user_key, int(limit)],
@@ -155,16 +161,16 @@ class ChatMemory:
         return [dict(r) for r in (rows or [])]
 
     def set_prefs(self, prefs: dict[str, Any]) -> None:
+        merged = {**self.get_prefs(), **(prefs or {})}
         with connect() as con:
             con.execute(
                 """
                 INSERT INTO chat_preferences (user_key, prefs, updated_at)
                 VALUES (%s, %s::jsonb, now())
                 ON CONFLICT (user_key) DO UPDATE
-                SET prefs = chat_preferences.prefs || EXCLUDED.prefs,
-                    updated_at = now()
+                SET prefs = EXCLUDED.prefs, updated_at = now()
                 """,
-                [self.user_key, json.dumps(prefs or {})],
+                [self.user_key, json.dumps(merged)],
             )
             con.commit()
 

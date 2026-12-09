@@ -2,15 +2,9 @@
 
 from __future__ import annotations
 
-import os
-
-import psycopg
 import pytest
 
-RO_URL = os.environ.get(
-    "REPORTING_RO_URL",
-    "postgresql://reporting_ro:reporting_ro@127.0.0.1:5434/strata_reporting",
-)
+from backend.app.db import duck
 
 # Counts from the live ontology (GET /api/onto/cpg) at the time of the load.
 EXPECTED = {
@@ -36,12 +30,9 @@ EXPECTED = {
 
 @pytest.fixture(scope="module")
 def ro():
-    try:
-        con = psycopg.connect(RO_URL)
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"reporting database is not up: {exc}")
-    yield con
-    con.close()
+    """A reader on the seeded CPG tables (see conftest: loaded from data/raw/cpg)."""
+    with duck.connect(readonly=True, dict_rows=False) as con:
+        yield con
 
 
 @pytest.mark.parametrize("view,expected", list(EXPECTED.items()))
@@ -61,9 +52,10 @@ def test_formula_ingredient_connects_to_formula(ro):
     assert linked == EXPECTED["semantic.v_formula_ingredient"]
 
 
-def test_reporting_role_cannot_read_base_tables(ro):
-    try:
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            ro.execute("SELECT count(*) FROM analytics.formula")
-    finally:
-        ro.rollback()
+def test_answers_can_only_read_the_curated_views():
+    """What the old read-only database role enforced is the validator's job now."""
+    from backend.app.sql.executor import run_sql
+    assert run_sql("SELECT count(*) AS n FROM semantic.v_formula")["ok"]
+    for bad in ("SELECT count(*) AS n FROM analytics.formula",
+                "DELETE FROM analytics.formula", "DROP TABLE analytics.formula"):
+        assert not run_sql(bad)["ok"], bad

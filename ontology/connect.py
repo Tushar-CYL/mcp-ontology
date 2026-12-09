@@ -39,18 +39,8 @@ class SourceError(Exception):
     """Raised with an explanation a person can act on, never a stack trace."""
 
 
-def _on_postgres() -> bool:
-    from knowledge_graph.store import backend
-    return backend() == "postgres"
-
-
 def _engine():
-    """Where files are read and profiled: Postgres (files staged into the
-    `stage` schema), or an in-memory DuckDB on the legacy backend."""
-    if _on_postgres():
-        from knowledge_graph.pg_files import STAGE
-        from knowledge_graph.pg_store import PgConnection, pg_url
-        return PgConnection(pg_url(), STAGE)
+    """Where files are read and profiled: an in-memory DuckDB."""
     import duckdb
     con = duckdb.connect(":memory:")
     con.execute("SET enable_progress_bar = false")
@@ -322,37 +312,8 @@ class _Prefetched:
         return getattr(self._con, name)
 
 
-def _prefetch_files(con, files: list[Path]):
-    from concurrent.futures import ThreadPoolExecutor
-    import os as _os
-    from knowledge_graph.pg_store import PgConnection
-    tabular = [f for f in files if f.suffix.lower() in FILE_TYPES]
-    if len(tabular) < 2 or not isinstance(con, PgConnection):
-        return con
-    answers: dict = {}
-
-    def one(f: Path):
-        ref = f"{FILE_TYPES[f.suffix.lower()]}('{_escape(str(f))}')"
-        c = PgConnection(con.url, con.schema)
-        try:
-            q1 = f"DESCRIBE SELECT * FROM {ref}"
-            cols = c.execute(q1).fetchall()
-            q2 = f"SELECT count(*) FROM {ref}"
-            rows = c.execute(q2).fetchall()
-            out = {q1: cols, q2: rows}
-            if rows and rows[0][0]:
-                q3 = profile_sql((f.stem.lower() or "table"), [x[0] for x in cols], ref)
-                out[q3] = c.execute(q3).fetchall()
-            return out
-        except Exception:                          # noqa: BLE001 - the file loop reports it
-            return {}
-        finally:
-            c.close()
-    workers = int(_os.environ.get("STRATA_BUILD_WORKERS", "6"))
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(tabular)))) as pool:
-        for got in pool.map(one, tabular):
-            answers.update(got)
-    return _Prefetched(con, answers)
+def _on_postgres() -> bool:
+    return False
 
 
 def _from_files(con, files: list[Path], name: str,

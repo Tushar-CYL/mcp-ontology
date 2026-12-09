@@ -25,12 +25,16 @@ def _go_live(layer, oid):
     return lc.publish(layer, oid, REVIEWER, "v1")
 
 
-def _more_rows(layer, oid, n=30, status="open"):
+def _more_rows(layer, oid, n=30, status=None):
+    """Add rows that keep the same shape as the fixture (alternating status,
+    varied amounts), so the data grows without changing what any column *means*
+    - a true volume-only change."""
     origin = reg.get(layer.graph, oid)["sources"][0]
     path = layer.graph.sql("SELECT origin FROM sources WHERE source_id = ?", [origin["source_id"]])[0][0]
     db = sqlite3.connect(path)
     db.executemany("insert into sale values(?,?,?,?)",
-                   [(10_000 + i, 9.0, status, 1) for i in range(n)])
+                   [(10_000 + i, 2.5 * (i + 1), status or ["open", "paid"][i % 2], i % 40 + 1)
+                    for i in range(n)])
     db.commit()
     db.close()
 

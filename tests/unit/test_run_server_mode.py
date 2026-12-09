@@ -14,10 +14,8 @@ import run_server as rs
 
 def test_duckdb_is_the_default_for_everything(monkeypatch):
     monkeypatch.delenv("STRATA_GRAPH_BACKEND", raising=False)
-    monkeypatch.delenv("STRATA_APP_DB", raising=False)
-    from backend.app.db import duck
     from knowledge_graph.store import backend
-    assert backend() == "duckdb" and duck.enabled() is True
+    assert backend() == "duckdb"
 
 
 def test_old_launchers_that_pass_embedded_still_start(monkeypatch):

@@ -23,6 +23,12 @@ from knowledge_graph.resolve import candidates as identity_candidates
 from knowledge_graph.resolve import explain as explain_entity
 from knowledge_graph.resolve import resolve as resolve_links
 from knowledge_graph.store import open_graph
+
+try:
+    from duckdb import OutOfMemoryException as _DuckOOM
+except ImportError:                                   # pragma: no cover
+    class _DuckOOM(Exception):
+        pass
 from ontology.connect import connect
 from ontology.copies import hide_copies
 from ontology.discover import discover
@@ -48,21 +54,26 @@ READINESS_MAX_AGE = 15 * 60
 GRAPH_BUILD_MAX_ROWS = 10_000_000
 
 
-def _tables_only(schema) -> bool:
-    """Only graph-shaped sources (triple folders, RDF files) get this
-    treatment: their node/edge tables are the whole file again, with unique
-    indexes that must fit in memory."""
+def _build_row_cap() -> int:
     import os
     try:
-        limit = int(os.environ.get("STRATA_GRAPH_BUILD_MAX_ROWS", GRAPH_BUILD_MAX_ROWS))
+        return int(os.environ.get("STRATA_GRAPH_BUILD_MAX_ROWS", GRAPH_BUILD_MAX_ROWS))
     except ValueError:
-        limit = GRAPH_BUILD_MAX_ROWS
+        return GRAPH_BUILD_MAX_ROWS
+
+
+def _tables_only(schema) -> bool:
+    """A source loaded without the knowledge-graph rows (nodes/edges and their
+    unique indexes, which must fit in memory). This is chosen up front when a
+    source is too large to build the graph from safely: any source past the row
+    cap, and graph-shaped files (triples, RDF) whose node/edge tables are the
+    whole file again. The ontology, profiling and questions only need the
+    tables, so the data is still fully usable."""
     names = {t.name for t in schema.tables}
-    graph_shaped = bool(getattr(schema, "triples", None)) or (
-        any({"source", "predicate", "target"} <= {c.name for c in t.columns} for t in schema.tables)
-        and any({"id", "label"} <= {c.name for c in t.columns} for t in schema.tables))
+    if not names:
+        return False
     rows = sum(t.row_count or 0 for t in schema.tables)
-    return graph_shaped and rows > limit and bool(names)
+    return rows > _build_row_cap()
 
 
 # ------------------------------------------------------- open cache
@@ -156,7 +167,19 @@ class MiddleLayer:
             if tables_only:
                 materialise_only(self.graph, schema, onto, source=name, progress=say)
             else:
-                build(self.graph, schema, onto, source=name, progress=say)
+                try:
+                    build(self.graph, schema, onto, source=name, progress=say)
+                except (MemoryError, _DuckOOM) as exc:
+                    # The source fits under the row cap but the graph build ran
+                    # out of memory anyway. Rather than fail, load it as tables
+                    # only: the ontology, chat and reports still work; just the
+                    # knowledge-graph layer is skipped.
+                    say(f"ran out of memory building the knowledge graph ({str(exc).splitlines()[0][:120]}); "
+                        "loading this source as tables only so it is still usable")
+                    from knowledge_graph.build import clear_source
+                    clear_source(self.graph, name, drop_tables=False)
+                    materialise_only(self.graph, schema, onto, source=name, progress=say)
+                    tables_only = True
         else:
             say("graph already up to date")
         if tables_only or is_tables_only(self.graph, name):

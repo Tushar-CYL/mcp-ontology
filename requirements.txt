@@ -18,23 +18,22 @@
 # Licences are listed because this ships to clients. No GPL/AGPL.
 
 # ---- required to run what exists today -------------------------------------
-# Postgres is the one database Strata uses for everything (graph, ontology,
-# metrics, chat): psycopg below. sqlglot (below) translates the graph layer's SQL.
-pyarrow>=14                # Apache - Parquet / Delta files into Postgres
+# Strata stores everything in embedded DuckDB files: no database server, no
+# Docker. Just:  python run_server.py
+duckdb>=1.4,<3             # MIT    - the one database Strata runs on
+pyarrow>=14                # Apache - Parquet / Delta files
 openpyxl>=3.1,<4           # MIT    - Excel files and data dictionaries
-# duckdb runs Strata with NO Postgres or Docker (python run_server.py --embedded),
-# and moves an old data/graphs/platform.duckdb into Postgres on first Postgres start.
-duckdb>=1.4,<3             # MIT    - embedded database (office laptops)
 PyYAML>=6.0,<7             # MIT    - run.py's startup guard checks it; no YAML
                            #          file is read by the current code yet
 pytest>=8.0,<10            # MIT    - the tests (on 9.2.0)
 rdflib>=7,<8               # BSD    - .ttl / .rdf / .jsonld files and the OWL /
                            #          SHACL exports (and their tests)
 httpx>=0.27,<1             # BSD    - FastAPI's TestClient (the API tests)
-sqlalchemy>=2,<3           # MIT    - any relational database by URL (postgres://,
-                           #          mysql://, mssql://, oracle://, sqlite://...)
-psycopg[binary]>=3,<4      # LGPL   - PostgreSQL driver (dynamic link only)
-pymysql>=1,<2              # MIT    - MySQL / MariaDB driver
+# Connect a CUSTOMER'S database as a data source (optional; only used when a
+# postgres://, mysql://, ... source is connected — not for Strata's own storage):
+sqlalchemy>=2,<3           # MIT    - any relational database by URL
+psycopg[binary]>=3,<4      # LGPL   - PostgreSQL source driver (dynamic link only)
+pymysql>=1,<2              # MIT    - MySQL / MariaDB source driver
 pytz>=2024.1               # MIT    - DuckDB needs it to hand time-zone timestamps
                            #          (TIMESTAMPTZ in Parquet/Postgres) to Python;
                            #          without it any such column crashed a request
@@ -67,11 +66,9 @@ fastapi>=0.115,<1         # MIT   - OpenAPI server for the TypeScript UI
 uvicorn>=0.30,<1          # BSD   - ASGI server
 
 # ---- chatbot (multi-layer Ask) ---------------------------------------------
-alembic>=1.14,<2                   # MIT   - reporting database migrations
 mcp>=1.2,<2                        # MIT   - MCP layer servers
 xlsxwriter>=3.2,<4                 # BSD   - report workbooks
 langgraph>=1,<2                    # MIT   - multi-step chat orchestration
 langchain-core>=0.3,<1             # MIT   - LangGraph dependency
-langgraph-checkpoint-postgres>=3,<4  # MIT - Postgres short-term checkpointer
 sqlglot>=27,<28                    # MIT   - validate generated SQL; translate graph SQL to Postgres
-# psycopg[binary] already listed above — chatbot store + pgvector-ready schema
+# chatbot orchestration keeps its memory in the same DuckDB file

@@ -12,11 +12,8 @@ import pytest as _pytest
 
 @_pytest.fixture(scope="session", autouse=True)
 def _embedded_database(tmp_path_factory):
-    """With STRATA_APP_DB=duckdb the backend tests run on a throwaway DuckDB file
-    seeded the way the Postgres reporting database is (CPG tables, ontology)."""
-    if (_os.environ.get("STRATA_APP_DB") or "").lower() != "duckdb":
-        yield
-        return
+    """The backend tests run on a throwaway DuckDB file, seeded with the CPG demo
+    (tables, ontology, governed metrics)."""
     from backend.app.db import duck
     path = tmp_path_factory.mktemp("duck") / "strata.duckdb"
     _os.environ["STRATA_DB_PATH"] = str(path)

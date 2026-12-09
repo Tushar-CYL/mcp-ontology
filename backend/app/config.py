@@ -1,22 +1,8 @@
-"""Settings for the reporting database. Chat v2 stays off."""
+"""Settings for the reporting app."""
 
 from __future__ import annotations
 
 import os
-
-
-def database_url() -> str:
-    return (
-        os.environ.get("REPORTING_DATABASE_URL")
-        or "postgresql://postgres:postgres@127.0.0.1:5434/strata_reporting"
-    ).strip()
-
-
-def reporting_role_url() -> str:
-    return (
-        os.environ.get("REPORTING_RO_URL")
-        or "postgresql://reporting_ro:reporting_ro@127.0.0.1:5434/strata_reporting"
-    ).strip()
 
 
 # Old POST /api/chat/{oid} stays. These turn on the v2 stream, export, and patches.

@@ -3,9 +3,9 @@
 Office laptops cannot run Postgres or Docker, but ``pip install duckdb`` works.
 This module gives the app's 41 call sites the small slice of the psycopg API
 they use (``execute`` with ``%s`` params, dict rows, ``commit``/``rollback``,
-``cursor().copy()``), so they run unchanged. Postgres-only statements are
-translated (sqlglot) or ignored; the schema is built from the same Alembic
-migrations as Postgres, so the two cannot drift.
+``cursor().copy()``), so they run unchanged. Postgres-style statements the
+call sites were written in are translated (sqlglot) or ignored; the schema lives
+in ``schema.sql``.
 
 Single tenant: row-level security is a Postgres feature, and one office
 install has one tenant (``default``), so ``set_config`` is a no-op here.
@@ -20,7 +20,6 @@ import os
 import re
 import tempfile
 import threading
-import types
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -31,16 +30,6 @@ ROOT = Path(__file__).resolve().parents[3]
 CATALOG = "strata_app"
 _LOCK = threading.RLock()
 _DBS: dict[str, "duckdb.DuckDBPyConnection"] = {}
-_MIGRATIONS = Path(__file__).parent / "migrations" / "versions"
-# 0001 needs Postgres extensions, 0007 is the AGE graph, 0008/0009 are roles and
-# row-level security, 0010 is the pgvector index: none apply to an embedded file.
-_SCHEMA_MIGRATIONS = ("0002_app_schema", "0003_ontology_schema", "0004_semantic_schema",
-                      "0005_analytics_schema", "0006_semantic_views")
-
-
-def enabled() -> bool:
-    """True when the app should use the embedded database."""
-    return (os.environ.get("STRATA_APP_DB") or "duckdb").strip().lower() == "duckdb"
 
 
 def path() -> Path:
@@ -58,87 +47,14 @@ def reset() -> None:
         _DBS.clear()
 
 
-# ---- schema, built from the migrations -------------------------------------
+# ---- schema ----------------------------------------------------------------
 
-class _Op:
-    def __init__(self) -> None:
-        self.sql: list[str] = []
-
-    def execute(self, statement) -> None:
-        self.sql.append(str(statement))
-
-
-def _migration_sql(name: str) -> list[str]:
-    """The statements a migration's upgrade() would run, without running them."""
-    fake = types.ModuleType("alembic")
-    op = _Op()
-    fake.op = op  # type: ignore[attr-defined]
-    namespace: dict = {"__name__": name}
-    import sys
-    saved = sys.modules.get("alembic")
-    sys.modules["alembic"] = fake
-    try:
-        exec(compile((_MIGRATIONS / f"{name}.py").read_text(encoding="utf-8"), name, "exec"), namespace)
-        namespace["upgrade"]()
-    finally:
-        if saved is not None:
-            sys.modules["alembic"] = saved
-        else:
-            sys.modules.pop("alembic", None)
-    return op.sql
-
-
-_CREATE_TABLE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"]+)", re.I)
-_SERIAL = re.compile(r"(\w+)\s+BIGSERIAL\s+PRIMARY\s+KEY", re.I)
-
-
-def _ddl(statement: str) -> list[str]:
-    """One Postgres DDL statement as DuckDB statements (or none)."""
-    text = statement.strip()
-    if not text or text.upper().startswith("DO $$"):          # enum types: stored as TEXT
-        return []
-    out: list[str] = []
-    table = _CREATE_TABLE.search(text)
-    if table:
-        base = table.group(1).replace('"', "").replace(".", "_")
-
-        def serial(m: re.Match) -> str:
-            seq = f"seq_{base}_{m.group(1)}"
-            out.append(f"CREATE SEQUENCE IF NOT EXISTS {seq}")
-            return f"{m.group(1)} BIGINT PRIMARY KEY DEFAULT nextval('{seq}')"
-        text = _SERIAL.sub(serial, text)
-    if table and base == "semantic_metric_definition":
-        # columns the app adds later on Postgres (ALTER ... ADD COLUMN): present from the start here
-        text = text.replace("(", "(dimension TEXT, dimension2 TEXT, ", 1)
-    text = re.sub(r"\bvector\(\d+\)", "FLOAT[]", text, flags=re.I)
-    text = re.sub(r"\bJSONB\b", "JSON", text, flags=re.I)
-    text = re.sub(r"\bapproval_state\s+app\.approval_state\b", "approval_state TEXT", text, flags=re.I)
-    # foreign keys are not enforced here (DuckDB cannot cascade); the app owns the order of writes
-    text = re.sub(r"\s+REFERENCES\s+[\w.]+\s*\([^)]*\)(\s+ON\s+DELETE\s+CASCADE)?", "", text, flags=re.I)
-    out.append(text)
-    return out
-
-
-_EXTRA_DDL = (
-    # created by the app itself on Postgres (source_loader._ensure_registry); here up front
-    "CREATE SCHEMA IF NOT EXISTS app",
-    "CREATE TABLE IF NOT EXISTS app.data_source (source_id TEXT PRIMARY KEY, schema_name TEXT NOT NULL,"
-    " origin TEXT, tables JSON NOT NULL DEFAULT '{}', loaded_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-    # the knowledge graph (Apache AGE on Postgres): concepts and their relations as two tables
-    "CREATE SCHEMA IF NOT EXISTS graph",
-    "CREATE TABLE IF NOT EXISTS graph.concept_node (cid TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS graph.concept_edge (from_cid TEXT NOT NULL, to_cid TEXT NOT NULL,"
-    " predicate TEXT NOT NULL, source TEXT NOT NULL)",
-)
+SCHEMA = Path(__file__).with_name("schema.sql")
 
 
 def _ensure_schema(con) -> None:
-    for name in _SCHEMA_MIGRATIONS:
-        for statement in _migration_sql(name):
-            for sql in _ddl(statement):
-                con.execute(sql)
-    for sql in _EXTRA_DDL:
-        con.execute(sql)
+    """Create every table and view the app needs (idempotent: IF NOT EXISTS)."""
+    con.execute(SCHEMA.read_text(encoding="utf-8"))
 
 
 def _base() -> "duckdb.DuckDBPyConnection":
@@ -162,9 +78,6 @@ def _base() -> "duckdb.DuckDBPyConnection":
 
 # ---- statements ------------------------------------------------------------
 
-_IGNORED = re.compile(
-    r"^\s*(?:SET\s+(?:LOCAL\s+|SESSION\s+)?(?:statement_timeout|idle_in_transaction_session_timeout|search_path)"
-    r"|LOAD\s+'age'|GRANT\s|REVOKE\s|SELECT\s+set_config\()", re.I)
 _VECTOR_DISTANCE = re.compile(r"([\w.]+)\s*<=>\s*(%s(?:::vector)?|\?(?:::vector)?|\w+)", re.I)
 _PLACEHOLDER = re.compile(r"%%|%s")
 
@@ -256,8 +169,6 @@ class Cursor:
     def execute(self, sql: str, params=None) -> "Cursor":
         self._columns = []
         self._result = None
-        if _IGNORED.match(sql):
-            return self
         text = translate(sql, params is not None)
         raw = self._con._raw()
         try:
