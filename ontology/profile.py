@@ -82,15 +82,17 @@ def profile_table(graph, schema, table, source: str) -> dict:
 def profile_ontology(layer, ontology_id: str) -> list[dict]:
     """Profile every table of every source in the ontology's intake."""
     onto = reg.get(layer.graph, ontology_id)
-    out = []
+    from ontology._par import pmap
+    work = []
     for src in onto["sources"]:
         bundle = layer._bundle(src["source_id"])
         for table in bundle.schema.tables:
-            if getattr(table, "hidden", False):
-                continue
-            p = profile_table(layer.graph, bundle.schema, table, src["source_id"])
-            reg.put(layer.graph, ontology_id, "profile", p["table_key"], p,
-                    fact=True, confidence=1.0,
-                    evidence=[f"{p['table_key']}: {p['rows']} rows scanned"])
-            out.append(p)
+            if not getattr(table, "hidden", False):
+                work.append((bundle.schema, table, src["source_id"]))
+    # Tables are independent: profile them side by side, store in order.
+    out = pmap(layer.graph, lambda g, w: profile_table(g, *w), work)
+    for p in out:
+        reg.put(layer.graph, ontology_id, "profile", p["table_key"], p,
+                fact=True, confidence=1.0,
+                evidence=[f"{p['table_key']}: {p['rows']} rows scanned"])
     return out

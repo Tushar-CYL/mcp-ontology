@@ -189,8 +189,10 @@ def analyse(layer, source: str) -> dict:
                          f"'{r['type']}'" for r in typed_rels)
         type_sql = f"""
             WITH votes AS (
-              SELECT t AS id, CASE rel {cases} END AS tp, count(*) AS n
-              FROM ({q['triples']}) GROUP BY 1, 2 HAVING tp IS NOT NULL),
+              SELECT * FROM (
+                SELECT t AS id, CASE rel {cases} END AS tp, count(*) AS n
+                FROM ({q['triples']}) tr GROUP BY 1, 2) v
+              WHERE tp IS NOT NULL),
             ranked AS (
               SELECT id, tp, n, sum(n) OVER (PARTITION BY id) AS total,
                      row_number() OVER (PARTITION BY id ORDER BY n DESC, tp) AS rk

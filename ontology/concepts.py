@@ -209,7 +209,29 @@ def find_crosswalks(graph, tables: list[dict]) -> list[dict]:
             stats[k] = _distinct(graph, t["ref"], col)
         return stats[k]
 
+    # Every (table, column) the loop below may count, counted up front side
+    # by side; the loop then reads them from `stats` instead of one by one.
+    from ontology._par import pmap
+    wanted: dict = {}
+    for a in tables:
+        for col in a["table"].columns:
+            name = col.name
+            if name.startswith("__") or _family(col) == "temporal" or _is_float(col):
+                continue
+            id_named = _looks_like_id(name) and name != a["id"]
+            for b, key in targets:
+                if b["key"] == a["key"]:
+                    continue
+                same_name = name.lower() == key.lower() and name.lower() not in _GENERIC
+                if id_named or same_name or _related_by_name(name, b, key):
+                    wanted[(a["key"], name)] = (a["ref"], name)
+                    wanted[(b["key"], key)] = (b["ref"], key)
+    keys = [k for k in wanted if k not in stats]
+    for k, v in zip(keys, pmap(graph, lambda g, k: _distinct(g, *wanted[k]), keys)):
+        stats[k] = v
+
     found, pairs = declared_crosswalks(graph, tables, stat), 0
+    checks: list = []
     declared_cols = {(w["from_table"], w["from"].rsplit(".", 1)[1]) for w in found}
     for a in tables:
         for col in a["table"].columns:
@@ -228,7 +250,7 @@ def find_crosswalks(graph, tables: list[dict]) -> list[dict]:
                     continue
                 pairs += 1
                 if pairs > MAX_PAIRS:
-                    return found
+                    return _run_checks(graph, found, checks)
                 a_non_null, a_distinct = stat(a, name)
                 b_non_null, b_distinct = stat(b, key)
                 if not a_distinct or not b_distinct:
@@ -239,23 +261,36 @@ def find_crosswalks(graph, tables: list[dict]) -> list[dict]:
                     continue
                 if a_distinct > b_distinct / CONTAINMENT:
                     continue                 # cannot be contained: skip the join
-                matched = int(graph.sql(
-                    f"SELECT count(*) FROM (SELECT DISTINCT CAST({qi(name)} AS VARCHAR) v"
-                    f" FROM {a['ref']} WHERE {qi(name)} IS NOT NULL) x JOIN"
-                    f" (SELECT DISTINCT CAST({qi(key)} AS VARCHAR) v FROM {b['ref']}) y"
-                    f" USING (v)")[0][0])
-                contained = matched / a_distinct
-                if contained < CONTAINMENT:
-                    continue
-                found.append({
-                    "from": f"{a['key']}.{name}", "to": f"{b['key']}.{key}",
-                    "from_table": a["key"], "to_table": b["key"],
-                    "matched": matched, "contained": round(contained, 4),
-                    "coverage": round(matched / b_distinct, 4),
-                    "unique": round(a_distinct / a_non_null, 4) if a_non_null else 0.0,
-                    "hub": a["role"] == "mdm_hub" or b["role"] == "mdm_hub",
-                    "alternate_key": key != b["id"],
-                })
+                checks.append((a, name, b, key, a_non_null, a_distinct, b_distinct))
+    return _run_checks(graph, found, checks)
+
+
+def _match_count(graph, check) -> int:
+    a, name, b, key = check[:4]
+    return int(graph.sql(
+        f"SELECT count(*) FROM (SELECT DISTINCT CAST({qi(name)} AS VARCHAR) v"
+        f" FROM {a['ref']} WHERE {qi(name)} IS NOT NULL) x JOIN"
+        f" (SELECT DISTINCT CAST({qi(key)} AS VARCHAR) v FROM {b['ref']}) y"
+        f" USING (v)")[0][0])
+
+
+def _run_checks(graph, found: list, checks: list) -> list:
+    """Measure every candidate link (side by side), keep those the values prove."""
+    from ontology._par import pmap
+    for check, matched in zip(checks, pmap(graph, _match_count, checks)):
+        a, name, b, key, a_non_null, a_distinct, b_distinct = check
+        contained = matched / a_distinct
+        if contained < CONTAINMENT:
+            continue
+        found.append({
+            "from": f"{a['key']}.{name}", "to": f"{b['key']}.{key}",
+            "from_table": a["key"], "to_table": b["key"],
+            "matched": matched, "contained": round(contained, 4),
+            "coverage": round(matched / b_distinct, 4),
+            "unique": round(a_distinct / a_non_null, 4) if a_non_null else 0.0,
+            "hub": a["role"] == "mdm_hub" or b["role"] == "mdm_hub",
+            "alternate_key": key != b["id"],
+        })
     return found
 
 

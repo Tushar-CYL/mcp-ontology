@@ -11,7 +11,11 @@ requires-python = ">=3.10"
 license = { text = "Proprietary" }
 # Floors, not pins: see requirements.txt for why.
 dependencies = [
-    "duckdb>=1.4,<3",
+    "duckdb>=1.4,<3",              # embedded mode: no Postgres or Docker needed
+    "psycopg[binary]>=3,<4",
+    "sqlglot>=27,<28",
+    "pyarrow>=14",
+    "openpyxl>=3.1,<4",
     "PyYAML>=6.0,<7",
     "rdflib>=7,<8",
     "sqlalchemy>=2,<3",
@@ -22,7 +26,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-postgres = ["psycopg[binary]>=3,<4"]
 mysql = ["pymysql>=1,<2"]
 odbc = ["pyodbc>=5,<6"]
 mongo = ["pymongo>=4,<5"]

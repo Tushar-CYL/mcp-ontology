@@ -58,7 +58,8 @@ PRESETS: dict[str, dict] = {
         "layers": ["graph", "ontology", "context"],
         "tools": [*_GENERAL, "list_entities", "describe_table",
                   "graph_neighbours", "get_entity_context", "resolve_entity",
-                  "find_entity", "get_entity", "how_connected", "context_for_question"],
+                  "find_entity", "get_entity", "how_connected",
+                  "context_for_question", "ask_context_node"],
         "guardrails": ["One source only", "At most 2 hops and 25 listed "
                        "links per relation", "Personal data removed"],
         "output": "What the entity is, what it links to, and cited facts.",
@@ -78,7 +79,9 @@ PRESETS: dict[str, dict] = {
                   "check_answerable", "get_context", "explain_citation",
                   "get_ontology", "list_concepts", "get_concept", "map_column", "resolve_entity",
                   "get_contract", "validate_rules", "ontology_version", "ask_question",
-                  "find_entity", "get_entity", "how_connected", "context_for_question",
+                  "list_sql_attributes", "list_process_edges", "list_certified_terms",
+                  "find_entity", "get_entity", "how_connected",
+                  "context_for_question", "ask_context_node",
                   "list_business_metrics", "get_business_metric"],
         "guardrails": ["Every number comes from an approved metric",
                        "Answers only when the evidence is sufficient; says "

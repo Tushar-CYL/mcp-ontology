@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Layers, List, Plus, SearchX } from 'lucide-react'
+import { ArrowLeft, Layers, Plus, SearchX } from 'lucide-react'
 import { api } from '../../api/client'
 import type { OntoListRow, OntoView } from '../../api/types'
 import { Button } from '../../components/Button'
@@ -13,12 +13,13 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { checkedShare, formatCount, sourceLine, timeAgo } from '../../utils/onto'
 import { Connect } from './Connect'
 import { DeleteOntology } from './DeleteOntology'
+import { LifecycleBar } from './LifecycleBar'
 import { OntologyView, type Tab } from './OntologyView'
 
 /**
  * The Ontology tool: connect data -> automatic ontology -> use it in Nexus,
  * Excel or any agent. `/tools/ontology/new` connects; `/tools/ontology/:oid`
- * shows one ontology (`?tab=map` / `?tab=use`).
+ * shows one ontology (`?tab=map` / `?tab=actions`).
  */
 export function SimpleOntology() {
   useDocumentTitle('Ontology')
@@ -28,9 +29,6 @@ export function SimpleOntology() {
   const list = useAsync((signal) => api.ontoList(signal), [oid])
   const creating = oid === 'new'
   const listing = oid === 'all'
-  // Ids deleted in this session. The list refreshes in the background, so
-  // right after a delete it still names the deleted ontology; without this
-  // the redirect below opened it again and hit a 404.
   const deleted = useRef(new Set<string>())
   const known = (list.data?.ontologies ?? []).filter((o) => !deleted.current.has(o.id))
 
@@ -38,7 +36,6 @@ export function SimpleOntology() {
     if (oid || !list.data) return
     const latest = [...known].sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
     if (latest) navigate(`/tools/ontology/${encodeURIComponent(latest.id)}`, { replace: true })
-    // No ontology yet: stay here and show the empty state below.
   }, [oid, list.data, navigate])         // eslint-disable-line react-hooks/exhaustive-deps
 
   const remove = (id: string) => {
@@ -90,14 +87,18 @@ export function SimpleOntology() {
   }
 
   const raw = params.get('tab')
-  // Old ?tab=rules links open Ask (rules live inside Ask now).
-  const tab: Tab = raw === 'map' || raw === 'use' || raw === 'ask' || raw === 'rules'
-    ? (raw === 'rules' ? 'ask' : raw)
+  // Ask lives in the right-side assistant — old ?tab=ask / use / rules URLs open Overview.
+  const tab: Tab = raw === 'map' || raw === 'actions'
+    ? raw
     : 'overview'
   return (
     <Workspace key={oid} oid={oid} tab={tab}
       others={known.map((o) => ({ id: o.id, name: o.name }))}
-      onTab={(t) => setParams(t === 'overview' ? {} : { tab: t }, { replace: true })}
+      onTab={(t) => {
+        const next: Record<string, string> = {}
+        if (t !== 'overview') next.tab = t
+        setParams(next, { replace: true })
+      }}
       onSwitch={(id) => navigate(`/tools/ontology/${encodeURIComponent(id)}`)}
       onNew={() => navigate('/tools/ontology/new')}
       onAll={() => navigate('/tools/ontology/all')}
@@ -118,8 +119,10 @@ function Workspace({ oid, tab, others, onTab, onSwitch, onNew, onAll, onDeleted 
   const [tick, setTick] = useState(0)
   const [fresh, setFresh] = useState<OntoView | null>(null)
   const state = useAsync((signal) => api.ontoView(oid, signal), [oid, tick])
+  const align = useAsync((signal) => api.ontoAlignment(oid, signal), [oid, tick])
   const view = fresh ?? state.data
   useEffect(() => { setFresh(null) }, [state.data])
+  const preferredRepo = align.data?.repository_key ?? null
 
   if (!view && state.initialLoading) return <div className="page"><LoadingState label="Loading the ontology" /></div>
   if (!view) {
@@ -131,7 +134,7 @@ function Workspace({ oid, tab, others, onTab, onSwitch, onNew, onAll, onDeleted 
           <EmptyState icon={SearchX} title="This ontology no longer exists"
             description={<>There is no ontology called <code>{oid}</code>. It may have been deleted, or the link is old.</>}
             action={<div className="onto-row">
-              {others.length ? <Button variant="secondary" icon={<List size={14} />} onClick={onAll}>All ontologies</Button> : null}
+              {others.length ? <Button variant="secondary" onClick={onAll}>All ontologies</Button> : null}
               <Button variant="primary" icon={<Plus size={14} />} onClick={onNew}>New ontology</Button>
             </div>} />
         </div>
@@ -141,16 +144,9 @@ function Workspace({ oid, tab, others, onTab, onSwitch, onNew, onAll, onDeleted 
   }
   return (
     <div className="page page--fill">
-      <div className="onto-toolbar">
-        {others.length > 1 ? (
-          <select className="input" value={oid} aria-label="Switch ontology" onChange={(e) => onSwitch(e.target.value)}>
-            {others.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-          </select>
-        ) : <strong className="onto-toolbar__name">{view.name}</strong>}
-        <Button variant="ghost" size="sm" icon={<List size={14} />} onClick={onAll}>All ontologies</Button>
-        <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={onNew}>New ontology</Button>
-      </div>
-      <OntologyView view={view} tab={tab} onTab={onTab}
+      <LifecycleBar oid={oid} onChange={() => setTick((t) => t + 1)} />
+      <OntologyView view={view} tab={tab} onTab={onTab} preferredRepo={preferredRepo}
+        oid={oid} others={others} onSwitch={onSwitch} onNew={onNew} onAll={onAll}
         onChange={(next) => (next ? setFresh(next) : setTick((t) => t + 1))}
         onDeleted={onDeleted} />
     </div>
@@ -163,7 +159,7 @@ function OntologyTable({ rows, onOpen, onDeleted }: {
   onDeleted: (id: string) => void
 }) {
   if (!rows.length) {
-    return <div className="onto-empty">No ontologies yet. Create one with <strong>New ontology</strong>.</div>
+    return <div className="onto-empty">No ontologies yet. Create one with <strong>New</strong>.</div>
   }
   const sorted = [...rows].sort((a, b) => (b.published_at ?? b.created_at).localeCompare(a.published_at ?? a.created_at))
   return (

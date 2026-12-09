@@ -29,6 +29,7 @@ so two sources can both have a `Customer` and a key of `1` without colliding.
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import time
 
@@ -108,7 +109,24 @@ def is_current(graph, schema: Schema, onto: Ontology,
                         [_signature_key(slug)])
     except Exception:                             # noqa: BLE001 - old graph
         return False
-    return bool(got) and got.removesuffix(TABLES_ONLY) == signature(schema, onto, source)
+    if not (bool(got) and got.removesuffix(TABLES_ONLY) == signature(schema, onto, source)):
+        return False
+    # The record alone is not proof: the source's tables must really be there
+    # (a half-finished copy or a manual cleanup can leave the record behind).
+    copied = schema.tables if (schema.readers or schema.origin) else []
+    for table in copied:
+        name = next((n for n in (f"keyed_{slug}__{table.name}", f"{SRC}_{slug}__{table.name}")
+                     if _table_exists(graph, n)), None)
+        if name is None:
+            return False
+        # Rebuildable tables are unlogged on Postgres: after a crash they
+        # exist but are empty. A table that had rows must still have them.
+        if (table.row_count or 0) > 0 and not graph.one(f"SELECT 1 FROM {qi(name)} LIMIT 1"):
+            return False
+    if not got.endswith(TABLES_ONLY) and onto.classes and not graph.one(
+            "SELECT 1 FROM nodes WHERE source_id = ? LIMIT 1", [source or schema.name]):
+        return False
+    return True
 
 
 def is_tables_only(graph, source: str) -> bool:
@@ -161,6 +179,244 @@ def materialise_only(graph, schema: Schema, onto: Ontology, source: str = "",
 
 
 # ------------------------------------------------------------------- build
+# ---------------------------------------------------------- postgres build
+# On Postgres, nodes and edges are partitioned by source (see store.py). A
+# build fills fresh, unattached tables for its source with several parallel
+# connections - Postgres runs each INSERT on one core, the machine has many -
+# builds their indexes once, then swaps them in with one short transaction.
+# Readers keep seeing the previous graph until that swap, exactly as before.
+PG_BUILD_WORKERS = int(os.environ.get("STRATA_BUILD_WORKERS", "6"))
+CHUNK_ROWS = 250_000        # a table bigger than this is split across cores
+
+
+def _part_tag(source: str) -> str:
+    return hashlib.sha1(str(source).encode()).hexdigest()[:12]
+
+
+def _planned_codes(graph, onto: Ontology, source: str, slug: str) -> tuple[dict, dict]:
+    """The codes `_register` will assign, computed without writing anything,
+    so the parallel build can use them before the swap registers them."""
+    taken = {r[0] for r in graph.sql(
+        "SELECT code FROM classes WHERE source_id <> ? "
+        "UNION SELECT code FROM relations WHERE source_id <> ?", [source, source])}
+    classes, relations = {}, {}
+    for c in onto.classes.values():
+        code = stable_code(f"{slug}|{c.name}", taken)
+        taken.add(code)
+        classes[c.name] = code
+    for r in onto.relations.values():
+        code = stable_code(f"{slug}|{r.domain}.{r.name}", taken)
+        taken.add(code)
+        relations[r.name] = code
+    return classes, relations
+
+
+def _parallel(graph, jobs, workers: int):
+    """Run jobs(conn_graph) on their own connections; results in order."""
+    from concurrent.futures import ThreadPoolExecutor
+    if not jobs:
+        return []
+
+    def run(job):
+        g = graph.writer()
+        try:
+            return job(g)
+        finally:
+            g.con.close()
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(jobs)))) as pool:
+        return list(pool.map(run, jobs))
+
+
+def _materialise_pg(graph, schema: Schema, onto: Ontology, source: str, slug: str,
+                    say=lambda _: None) -> None:
+    """`_materialise` + `_materialise_keys`, one table per connection."""
+    if not schema.readers:
+        _materialise(graph, schema, source, slug, say)
+        _materialise_keys(graph, schema, onto, source, slug, say)
+        return
+    t = time.monotonic()
+    _drop_prefix(graph, f"{SRC}_{slug}__")
+    _drop_prefix(graph, f"keyed_{slug}__")
+
+    def copy(g, table, reader):
+        query = reader.strip()
+        dest = _dest(slug, table)
+        statement = (f"CREATE TABLE {dest} AS {query}"
+                     if query.upper().startswith(("WITH", "SELECT"))
+                     else f"CREATE TABLE {dest} AS SELECT * FROM {query}")
+        try:
+            g.con.execute(statement)
+        except Exception as exc:              # noqa: BLE001 - per table
+            raise RuntimeError(f"could not materialise {table!r} from the reader: {exc}") from exc
+    _parallel(graph, [(lambda g, tb=tb, rd=rd: copy(g, tb, rd))
+                      for tb, rd in schema.readers.items()], PG_BUILD_WORKERS)
+
+    def number(g, cls):
+        src = _ref(g, schema, cls.table, source, slug)
+        dest = _keyed(slug, cls.table)
+        g.con.execute(f"DROP TABLE IF EXISTS {dest}")
+        g.con.execute(f"CREATE TABLE {dest} AS SELECT *, "
+                      f"CAST(row_number() OVER () AS VARCHAR) AS __row FROM {src}")
+    keyless = list({c.table: c for c in onto.classes.values() if c.key_is_synthetic}.values())
+    _parallel(graph, [(lambda g, c=c: number(g, c)) for c in keyless], PG_BUILD_WORKERS)
+    say(f"  copied {len(schema.readers)} tables in parallel   {time.monotonic() - t:5.1f}s")
+
+
+def _build_pg(graph, schema: Schema, onto: Ontology, source: str,
+              echo: bool, progress) -> dict:
+    src = source or schema.name
+    slug = source_slug(src)
+    say = progress or (lambda _: None)
+    t0 = time.monotonic()
+    writer = graph.writer()
+    try:
+        say(f"  reading the source ({len(schema.tables)} tables)")
+        _materialise_pg(writer, schema, onto, src, slug, say)
+        _index_for_postgres(writer, schema, onto, src, slug, say)
+
+        tag = _part_tag(src)
+        nt, et = f"nodes__{tag}_new", f"edges__{tag}_new"
+        writer.con.execute(f"DROP TABLE IF EXISTS {nt}")
+        writer.con.execute(f"DROP TABLE IF EXISTS {et}")
+        writer.con.execute(f"CREATE UNLOGGED TABLE {nt} (LIKE nodes INCLUDING DEFAULTS)")
+        writer.con.execute(f"CREATE UNLOGGED TABLE {et} (LIKE edges INCLUDING DEFAULTS)")
+        writer.con.execute(f"CREATE UNIQUE INDEX ON {nt} (source_id, class, nkey)")
+
+        class_codes, relation_codes = _planned_codes(writer, onto, src, slug)
+        stats = {"source": src, "nodes": 0, "edges": 0, "skipped_edges": 0, "rejected": []}
+        findings: list = []
+
+        t = time.monotonic()
+        rows_of = {t.name: (t.row_count or 0) for t in schema.tables}
+
+        def chunks(table: str) -> list:
+            n = rows_of.get(table, 0)
+            k = 4 if n > CHUNK_ROWS * 3 else (2 if n > CHUNK_ROWS else 1)
+            return [None] if k == 1 else [(k, i) for i in range(k)]
+        classes = list(onto.classes.values())
+        node_jobs = [(c, part) for c in classes for part in chunks(c.table)]
+        counts = _parallel(writer, [
+            (lambda g, c=c, part=part: _nodes(g, schema, c, class_codes[c.name], src, slug,
+                                              echo, nodes_t=nt, part=part))
+            for c, part in node_jobs], PG_BUILD_WORKERS)
+        per_class: dict = {}
+        for (c, _), n in zip(node_jobs, counts):
+            per_class[c.name] = per_class.get(c.name, 0) + n
+        for c in classes:
+            stats["nodes"] += per_class.get(c.name, 0)
+            say(f"  {c.name:<22} {per_class.get(c.name, 0):>10,} things")
+        say(f"  things built in parallel            {time.monotonic() - t:5.1f}s")
+        writer.con.execute(f"ANALYZE {nt}")
+
+        t = time.monotonic()
+        rels = [r for r in onto.relations.values() if not getattr(r, "custom", False)]
+        edge_jobs = [(r, part) for r in rels for part in chunks(onto.classes[r.domain].table)]
+        chunk_results = _parallel(writer, [
+            (lambda g, r=r, part=part: _edges(g, schema, onto, r, relation_codes[r.name],
+                                              class_codes, src, slug, echo, nodes_t=nt,
+                                              edges_t=et, findings=[], part=part))
+            for r, part in edge_jobs], PG_BUILD_WORKERS)
+        totals: dict = {}
+        for (r, _), (made, missed) in zip(edge_jobs, chunk_results):
+            m0, x0 = totals.get(r.name, (0, 0))
+            totals[r.name] = (m0 + made, x0 + missed)
+        results = [totals[r.name] for r in rels]
+        for r, (made, missed) in zip(rels, results):
+            if missed:      # one finding per link, summed over its chunks
+                findings.append(("orphan_reference", 2, r.name, src,
+                                 f'{{"rows": {missed}, "relation": "{r.name}", '
+                                 f'"points_at": "{r.range}", "source": "{_esc_json(src)}"}}'))
+        for rel, (made, missed) in zip(rels, results):
+            if rel.provenance != "measured" and made < LINK_MATCH * (made + missed):
+                writer.con.execute(f"DELETE FROM {et} WHERE rel = ?", [relation_codes[rel.name]])
+                findings[:] = [f for f in findings if f[2] != rel.name]
+                stats["rejected"].append(rel.name)
+                say(f"  {rel.name:<22} rejected: only {made:,} of {made + missed:,} rows matched")
+                continue
+            stats["edges"] += made
+            stats["skipped_edges"] += missed
+            extra = f"  ({missed:,} had no match)" if missed else ""
+            say(f"  {rel.name:<22} {made:>10,} links{extra}")
+        say(f"  links built in parallel             {time.monotonic() - t:5.1f}s")
+
+        if getattr(schema, "triples", None):
+            made, missed = _triple_edges(writer, schema, onto, src, slug, class_codes,
+                                         relation_codes, echo, nodes_t=nt, edges_t=et,
+                                         findings=findings)
+            stats["edges"] += made
+            stats["skipped_edges"] += missed
+
+        # Indexes once, after the data (much faster than row by row), and a
+        # CHECK so attaching the partition needs no scan.
+        t = time.monotonic()
+        lit = ql(src)
+        # Index builds on these tables take only a SHARE lock, so they run
+        # side by side on separate connections.
+        index_sql = [f"CREATE UNIQUE INDEX ON {nt} (source_id, id)",
+                     f"CREATE INDEX ON {nt} (id)",
+                     f"CREATE UNIQUE INDEX ON {et} (source_id, src, rel, dst, valid_from)",
+                     f"CREATE INDEX ON {et} (dst)",
+                     f"CREATE INDEX ON {et} (source_id, rel)"]
+        _parallel(writer, [(lambda g, q=q: g.con.execute(q)) for q in index_sql], PG_BUILD_WORKERS)
+        for sql in (f"ALTER TABLE {nt} ADD CONSTRAINT {nt}_src CHECK (source_id = {lit})",
+                    f"ALTER TABLE {et} ADD CONSTRAINT {et}_src CHECK (source_id = {lit})",
+                    f"ANALYZE {et}"):
+            writer.con.execute(sql)
+        say(f"  indexed the new graph               {time.monotonic() - t:5.1f}s")
+
+        # The swap: one short transaction. Readers see the old graph until COMMIT.
+        sig = signature(schema, onto, src)
+        writer.con.execute("BEGIN")
+        for table in ("classes", "relations", "findings"):
+            writer.con.execute(f"DELETE FROM {table} WHERE source_id = ?", [src])
+        writer.con.execute("DELETE FROM build_info WHERE key = ?", [_signature_key(slug)])
+        _register_source(writer, schema, src)
+        got_classes, got_relations = _register(writer, onto, src, slug)
+        if got_classes != class_codes or got_relations != relation_codes:
+            raise RuntimeError("class codes changed during the build; build again")
+        for f in findings:
+            writer.con.execute(
+                "INSERT INTO findings(rule, severity, subject, source_id, detail) "
+                "VALUES (?, ?, ?, ?, ?)", list(f))
+        for parent, new in (("nodes", nt), ("edges", et)):
+            final = f"{parent}__{tag}"
+            if writer.one("SELECT to_regclass(?) IS NOT NULL", [final]):
+                writer.con.execute(f"ALTER TABLE {parent} DETACH PARTITION {final}")
+                writer.con.execute(f"DROP TABLE {final}")
+            # rows a pre-partition graph left in the default partition
+            writer.con.execute(f"DELETE FROM {parent}__default WHERE source_id = ?", [src])
+            writer.con.execute(f"ALTER TABLE {new} RENAME TO {final}")
+            writer.con.execute(f"ALTER TABLE {parent} ATTACH PARTITION {final} FOR VALUES IN ({lit})")
+        _set_info(writer, _signature_key(slug), sig)
+        _set_info(writer, f"rejected:{slug}", json.dumps(stats["rejected"]))
+        _set_info(writer, f"source:{slug}", src)
+        writer.con.execute(
+            "UPDATE sources SET signature = ?, built_at = now(), status = 'built',"
+            " tables = ?, rows = ? WHERE source_id = ?",
+            [sig, len(schema.tables), sum(t.row_count or 0 for t in schema.tables), src])
+        writer.con.execute("COMMIT")
+        say(f"  built in {time.monotonic() - t0:,.0f}s")
+        return stats
+    except Exception:
+        try:
+            writer.con.execute("ROLLBACK")
+        except Exception:                          # noqa: BLE001
+            pass
+        raise
+    finally:
+        writer.con.close()
+
+
+def _drop_source_partitions(graph, source: str) -> None:
+    tag = _part_tag(source)
+    for parent in ("nodes", "edges"):
+        for name in (f"{parent}__{tag}", f"{parent}__{tag}_new"):
+            if graph.one("SELECT to_regclass(?) IS NOT NULL", [name]):
+                if not name.endswith("_new"):
+                    graph.con.execute(f"ALTER TABLE {parent} DETACH PARTITION {name}")
+                graph.con.execute(f"DROP TABLE {name}")
+
+
 def build(graph, schema: Schema, onto: Ontology, source: str = "",
           echo: bool = False, progress=None) -> dict:
     """Populate one source in the graph. Returns counts.
@@ -169,6 +425,9 @@ def build(graph, schema: Schema, onto: Ontology, source: str = "",
     `Graph.writer`): readers are never blocked and see the previous data
     until the new data commits; a failed build rolls back completely.
     """
+    from knowledge_graph.store import backend as _backend
+    if _backend() == "postgres" and getattr(graph, "pg_schema", None):
+        return _build_pg(graph, schema, onto, source, echo, progress)
     writer = graph.writer() if hasattr(graph, "writer") else graph
     if writer is graph:
         with graph.lock:
@@ -221,6 +480,7 @@ def _build(graph, schema: Schema, onto: Ontology, source: str,
         say(f"  reading the source ({len(schema.tables)} tables)")
         _materialise(graph, schema, src, slug, say)
         _materialise_keys(graph, schema, onto, src, slug, say)
+    _index_for_postgres(graph, schema, onto, src, slug, say)
 
     class_codes, relation_codes = _register(graph, onto, src, slug)
 
@@ -232,6 +492,13 @@ def _build(graph, schema: Schema, onto: Ontology, source: str,
         stats["nodes"] += n
         say(f"  {cls.name:<22} {n:>10,} things      "
             f"{time.monotonic() - t:5.1f}s")
+    # Postgres plans the link joins from table statistics. Right after the
+    # inserts above they still say "about 1 row" for this source, which makes
+    # it choose nested loops that take minutes instead of a hash join that
+    # takes seconds. Refresh them before building links.
+    from knowledge_graph.store import backend as _backend
+    if _backend() == "postgres":
+        graph.con.execute("ANALYZE nodes")
     for rel in onto.relations.values():
         if getattr(rel, "custom", False):
             continue                 # built from the triples table below
@@ -265,6 +532,11 @@ def _build(graph, schema: Schema, onto: Ontology, source: str,
         say(f"  triples               {made:>10,} links       "
             f"{time.monotonic() - t:5.1f}s{extra}")
 
+    from knowledge_graph.store import backend
+    if backend() == "postgres":
+        graph.con.execute("ANALYZE nodes")
+        graph.con.execute("ANALYZE edges")
+
     sig = signature(schema, onto, src)
     _set_info(graph, _signature_key(slug), sig)
     _set_info(graph, f"rejected:{slug}", json.dumps(stats["rejected"]))
@@ -279,6 +551,73 @@ def _build(graph, schema: Schema, onto: Ontology, source: str,
 
 
 LINK_MATCH = 0.5        # a guessed link must match at least half its rows
+
+
+def _index_for_postgres(graph, schema: Schema, onto: Ontology, source: str,
+                        slug: str, say=lambda _: None) -> None:
+    """Index what the graph looks records up by — on Postgres only.
+
+    DuckDB scans columns fast enough that it never needed indexes; Postgres
+    does. Every lookup the explorer, validation and edge builder make is a
+    key or link column compared as text (`CAST(col AS VARCHAR) = ...`), so
+    that is exactly the expression indexed. `ANALYZE` gives the planner the
+    row counts it needs to pick hash joins over nested loops."""
+    from knowledge_graph.store import backend
+    if backend() != "postgres":
+        return
+    t = time.monotonic()
+    # (nodes/edges indexes are part of the partitioned tables, see store.py)
+    # (no separate nodes(class) index: every node query also filters by
+    # source_id, which the (source_id, class, nkey) unique index covers)
+    graph.con.execute("DROP INDEX IF EXISTS nodes_id_class_idx")
+    cols_by_table: dict[str, set] = {}
+    for cls in onto.classes.values():
+        keys = ["__row"] if cls.key_is_synthetic else list(cls.key_columns or [cls.key])
+        cols_by_table.setdefault(cls.table, set()).update(k for k in keys if k)
+    for rel in onto.relations.values():
+        if getattr(rel, "custom", False) or not getattr(rel, "column", None):
+            continue
+        dom = onto.classes.get(rel.domain)
+        if dom is not None:
+            cols_by_table.setdefault(dom.table, set()).add(rel.column)
+    def index_table(g, table, cols):
+        ref = _ref(g, schema, table, source, slug)
+        name = ref.strip('"')
+        n = 0
+        for col in cols:
+            idx = "ix_" + hashlib.sha1(f"{name}.{col}".encode()).hexdigest()[:16]
+            try:
+                g.con.execute(
+                    f"CREATE INDEX IF NOT EXISTS {idx} ON {ref} ((CAST({qi(col)} AS VARCHAR)))")
+                n += 1
+            except Exception:                       # noqa: BLE001 - a missing column
+                pass
+        try:
+            g.con.execute(f"ANALYZE {ref}")
+        except Exception:                           # noqa: BLE001
+            pass
+        return n
+    # One index per connection, several at once (a table with many
+    # indexes no longer holds the others up), then statistics per table.
+    def one_index(g, table, col):
+        ref = _ref(g, schema, table, source, slug)
+        idx = "ix_" + hashlib.sha1(f"{ref.strip(chr(34))}.{col}".encode()).hexdigest()[:16]
+        try:
+            g.con.execute(f"CREATE INDEX IF NOT EXISTS {idx} ON {ref} ((CAST({qi(col)} AS VARCHAR)))")
+            return 1
+        except Exception:                           # noqa: BLE001 - a missing column
+            return 0
+    made = sum(_parallel(graph, [(lambda g, t=t, c=c: one_index(g, t, c))
+                                 for t, cols in cols_by_table.items() for c in cols],
+                         PG_BUILD_WORKERS))
+
+    def analyze(g, table):
+        try:
+            g.con.execute(f"ANALYZE {_ref(g, schema, table, source, slug)}")
+        except Exception:                           # noqa: BLE001
+            pass
+    _parallel(graph, [(lambda g, t=t: analyze(g, t)) for t in cols_by_table], PG_BUILD_WORKERS)
+    say(f"  indexed {made} key/link columns       {time.monotonic() - t:5.1f}s")
 
 
 def rejected_links(graph, source: str) -> list[str]:
@@ -315,6 +654,8 @@ def clear_source(graph, source: str, drop_tables: bool = True) -> None:
     if not source:
         return
     slug = source_slug(source)
+    if getattr(graph, "pg_schema", None):
+        _drop_source_partitions(graph, source)          # instant on Postgres
     graph.con.execute("DELETE FROM edges WHERE source_id = ?", [source])
     graph.con.execute("DELETE FROM nodes WHERE source_id = ?", [source])
     graph.con.execute("DELETE FROM classes WHERE source_id = ?", [source])
@@ -512,8 +853,17 @@ def _raw_ref(graph, schema: Schema, table: str, source: str = "") -> str:
 
 
 # ---------------------------------------------------------------- nodes
+def _part_filter(part: tuple | None, key_sql: str) -> str:
+    """` AND <row is in chunk i of n>` - splits one big table across cores.
+    The same key always lands in the same chunk, so de-duplication holds."""
+    if not part:
+        return ""
+    n, i = part
+    return f" AND abs(hashtext(CAST({key_sql} AS VARCHAR)) % {int(n)}) = {int(i)}"
+
+
 def _nodes(graph, schema: Schema, cls, code: int, source: str, slug: str,
-           echo: bool) -> int:
+           echo: bool, nodes_t: str = "nodes", part: tuple | None = None) -> int:
     """One node per row. Columns that are not keys or links become props, so
     the node carries enough to be readable without re-reading the source.
     """
@@ -537,7 +887,7 @@ def _nodes(graph, schema: Schema, cls, code: int, source: str, slug: str,
         prop_cols.append(cls.time_column)
     props = ("to_json({" +
              ", ".join(f"{ql(c)}: {qi(c)}" for c in prop_cols) + "})") \
-        if prop_cols else "NULL"
+        if prop_cols else "CAST(NULL AS JSON)"
 
     # No check against existing nodes: _build cleared this source first and
     # row_number() keeps one row per key. The old anti-join against EVERY node
@@ -552,8 +902,22 @@ def _nodes(graph, schema: Schema, cls, code: int, source: str, slug: str,
         FROM {tbl}
     ) q
     WHERE q.rn = 1 AND q.k IS NOT NULL AND q.k <> ''"""
+    from knowledge_graph.store import backend
+    if backend() == "postgres":
+        # No window sort over every row: the (source_id, class, nkey) unique
+        # index keeps the first row per key, which is what rn = 1 did.
+        sql = f"""
+    INSERT INTO {nodes_t} (id, class, nkey, source_id, props)
+    SELECT {_node_id(code, source, 'q.k')}, {code}, q.k, {ql(source)}, q.p
+    FROM (SELECT CAST({key} AS VARCHAR) AS k, {props} AS p FROM {tbl}) q
+    WHERE q.k IS NOT NULL AND q.k <> ''{_part_filter(part, 'q.k')}
+    ON CONFLICT DO NOTHING"""
     if echo:
         print(sql)
+    if backend() == "postgres":
+        # The insert reports its own row count; counting the whole nodes
+        # table before and after is a full scan of every source's nodes.
+        return int(graph.one(sql) or 0)
     before = graph.one("SELECT count(*) FROM nodes") or 0
     graph.con.execute(sql)
     return (graph.one("SELECT count(*) FROM nodes") or 0) - before
@@ -562,7 +926,8 @@ def _nodes(graph, schema: Schema, cls, code: int, source: str, slug: str,
 # ---------------------------------------------------------------- edges
 def _edges(graph, schema: Schema, onto: Ontology, rel, code: int,
            class_codes: dict, source: str, slug: str,
-           echo: bool) -> tuple[int, int]:
+           echo: bool, nodes_t: str = "nodes", edges_t: str = "edges",
+           findings: list | None = None, part: tuple | None = None) -> tuple[int, int]:
     src_cls = onto.classes[rel.domain]
     dst_cls = onto.classes[rel.range]
     tbl = _ref(graph, schema, src_cls.table, source, slug)
@@ -594,44 +959,51 @@ def _edges(graph, schema: Schema, onto: Ontology, rel, code: int,
     # cleared at the start of the build; only repeats within the source
     # itself (a duplicated row) can collide, and DISTINCT removes those.
     sql = f"""
-    INSERT INTO edges (src, rel, dst, source_id, valid_from, valid_to)
-    SELECT DISTINCT a.id, {code}, b.id, {ql(source)}, q.vf, NULL
+    INSERT INTO {edges_t} (src, rel, dst, source_id, valid_from, valid_to)
+    SELECT DISTINCT a.id, {code}, b.id, {ql(source)}, q.vf, CAST(NULL AS TIMESTAMP)
     FROM (
         SELECT {src_key} AS sk, {dst_key} AS dk, {vfrom} AS vf
         FROM {tbl}
-        WHERE {dst_key} IS NOT NULL
+        WHERE {dst_key} IS NOT NULL{_part_filter(part, src_key)}
     ) q
-    JOIN nodes a ON a.source_id = {ql(source)}
+    JOIN {nodes_t} a ON a.source_id = {ql(source)}
                 AND a.class = {class_codes[rel.domain]}
                 AND a.nkey = q.sk
-    JOIN nodes b ON b.source_id = {ql(source)}
+    JOIN {nodes_t} b ON b.source_id = {ql(source)}
                 AND b.class = {class_codes[rel.range]}
                 AND b.nkey = q.dk"""
     if echo:
         print(sql)
 
-    before = graph.one("SELECT count(*) FROM edges") or 0
-    graph.con.execute(sql)
-    made = (graph.one("SELECT count(*) FROM edges") or 0) - before
+    from knowledge_graph.store import backend
+    if backend() == "postgres":
+        made = int(graph.one(sql) or 0)        # the insert's own row count
+    else:
+        before = graph.one("SELECT count(*) FROM edges") or 0
+        graph.con.execute(sql)
+        made = (graph.one("SELECT count(*) FROM edges") or 0) - before
 
     # Rows whose link points at something absent. Counted, never discarded:
     # "412 orders reference a customer that does not exist" is a fact worth
     # reporting, and losing it is how data quality problems stay invisible.
     missed = graph.one(f"""
         SELECT count(*) FROM (
-            SELECT {dst_key} AS dk FROM {tbl} WHERE {dst_key} IS NOT NULL
+            SELECT {dst_key} AS dk FROM {tbl} WHERE {dst_key} IS NOT NULL{_part_filter(part, src_key)}
         ) q
-        LEFT JOIN nodes b ON b.source_id = {ql(source)}
+        LEFT JOIN {nodes_t} b ON b.source_id = {ql(source)}
                          AND b.class = {class_codes[rel.range]}
                          AND b.nkey = q.dk
         WHERE b.id IS NULL""") or 0
     if missed:
-        graph.con.execute(
-            "INSERT INTO findings(rule, severity, subject, source_id, detail) "
-            "VALUES ('orphan_reference', 2, ?, ?, ?)",
-            [rel.name, source,
-             f'{{"rows": {missed}, "relation": "{rel.name}", '
-             f'"points_at": "{rel.range}", "source": "{_esc_json(source)}"}}'])
+        row = [rel.name, source,
+               f'{{"rows": {missed}, "relation": "{rel.name}", '
+               f'"points_at": "{rel.range}", "source": "{_esc_json(source)}"}}']
+        if findings is not None:
+            findings.append(("orphan_reference", 2, *row))   # written at the swap
+        else:
+            graph.con.execute(
+                "INSERT INTO findings(rule, severity, subject, source_id, detail) "
+                "VALUES ('orphan_reference', 2, ?, ?, ?)", row)
     return made, missed
 
 
@@ -643,7 +1015,8 @@ def _class_code(graph, source: str, name: str) -> int:
 
 def _triple_edges(graph, schema: Schema, onto, source: str, slug: str,
                   class_codes: dict, relation_codes: dict,
-                  echo: bool) -> tuple[int, int]:
+                  echo: bool, nodes_t: str = "nodes", edges_t: str = "edges",
+                  findings: list | None = None) -> tuple[int, int]:
     """Turn a triples table (head, relation, tail) into typed Entity edges.
 
     The generic edge builder needs a target column on the source row; a triple
@@ -668,9 +1041,9 @@ def _triple_edges(graph, schema: Schema, onto, source: str, slug: str,
         FROM {triples_ref} q
         JOIN {relations_ref} rel
           ON CAST(rel.id AS VARCHAR) = CAST(q.relation AS VARCHAR)
-        JOIN nodes h ON h.source_id = ? AND h.class = ?
+        JOIN {nodes_t} h ON h.source_id = ? AND h.class = ?
                     AND h.nkey = CAST(q.head AS VARCHAR)
-        JOIN nodes t ON t.source_id = ? AND t.class = ?
+        JOIN {nodes_t} t ON t.source_id = ? AND t.class = ?
                     AND t.nkey = CAST(q.tail AS VARCHAR)""",
         [source, entity_code, source, entity_code])
 
@@ -685,13 +1058,13 @@ def _triple_edges(graph, schema: Schema, onto, source: str, slug: str,
         graph.con.execute("DROP TABLE IF EXISTS triple_codes")
         graph.con.execute("CREATE TEMP TABLE triple_codes (relname VARCHAR, code INTEGER)")
         graph.con.executemany("INSERT INTO triple_codes VALUES (?, ?)", codes)
-        before = graph.one("SELECT count(*) FROM edges WHERE source_id = ?", [source]) or 0
-        graph.con.execute("""
-            INSERT INTO edges(src, rel, dst, source_id, valid_from, valid_to)
-            SELECT DISTINCT s.src, c.code, s.dst, ?, '-infinity'::TIMESTAMP, NULL
+        before = graph.one(f"SELECT count(*) FROM {edges_t} WHERE source_id = ?", [source]) or 0
+        graph.con.execute(f"""
+            INSERT INTO {edges_t}(src, rel, dst, source_id, valid_from, valid_to)
+            SELECT DISTINCT s.src, c.code, s.dst, ?, '-infinity'::TIMESTAMP, CAST(NULL AS TIMESTAMP)
             FROM triple_stage s JOIN triple_codes c ON c.relname = s.relname""",
             [source])
-        made = (graph.one("SELECT count(*) FROM edges WHERE source_id = ?",
+        made = (graph.one(f"SELECT count(*) FROM {edges_t} WHERE source_id = ?",
                           [source]) or 0) - before
         graph.con.execute("DROP TABLE IF EXISTS triple_codes")
 
@@ -701,19 +1074,22 @@ def _triple_edges(graph, schema: Schema, onto, source: str, slug: str,
         SELECT count(*) FROM {triples_ref} q
         LEFT JOIN {relations_ref} rel
           ON CAST(rel.id AS VARCHAR) = CAST(q.relation AS VARCHAR)
-        LEFT JOIN nodes h ON h.source_id = ? AND h.class = ?
+        LEFT JOIN {nodes_t} h ON h.source_id = ? AND h.class = ?
                          AND h.nkey = CAST(q.head AS VARCHAR)
-        LEFT JOIN nodes t ON t.source_id = ? AND t.class = ?
+        LEFT JOIN {nodes_t} t ON t.source_id = ? AND t.class = ?
                          AND t.nkey = CAST(q.tail AS VARCHAR)
         WHERE q.head IS NULL OR q.tail IS NULL OR q.relation IS NULL
            OR rel.id IS NULL OR h.id IS NULL OR t.id IS NULL""",
         [source, entity_code, source, entity_code]) or 0
     graph.con.execute("DROP TABLE IF EXISTS triple_stage")
     if missed:
-        graph.con.execute(
-            "INSERT INTO findings(rule, severity, subject, source_id, detail)"
-            " VALUES ('orphan_reference', 2, 'triples', ?, ?)",
-            [source, f'{{"rows": {missed}, "relation": "triples"}}'])
+        detail = f'{{"rows": {missed}, "relation": "triples"}}'
+        if findings is not None:
+            findings.append(("orphan_reference", 2, "triples", source, detail))
+        else:
+            graph.con.execute(
+                "INSERT INTO findings(rule, severity, subject, source_id, detail)"
+                " VALUES ('orphan_reference', 2, 'triples', ?, ?)", [source, detail])
     return made, missed
 
 

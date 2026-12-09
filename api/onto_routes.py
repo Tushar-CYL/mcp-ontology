@@ -56,10 +56,53 @@ class BuildRequest(BaseModel):
     # The customer's own glossary (plain text): their definitions override the
     # generic industry ones and are marked "customer".
     customer_glossary: str | None = None
+    # How this organisation works (plain text process notes). Overrides industry
+    # Process seed wording and remaps Data things onto activities after build.
+    customer_process: str | None = None
+    # Optional local paths to process docs (.md / .txt / .csv / .yaml) concatenated
+    # with customer_process.
+    process_paths: list[str] = Field(default_factory=list)
+    # Warehouse / BI query history (pasted text) used to propose joins + SQL measures.
+    query_history: str | None = None
+    # Local paths to .sql / .log / .json query-history exports.
+    query_history_paths: list[str] = Field(default_factory=list)
 
 
 class GlossaryBody(BaseModel):
     text: str = Field(..., min_length=1, max_length=200_000)
+
+
+class CertifyThingBody(BaseModel):
+    key: str = Field(..., min_length=1, max_length=200)
+    by: str = Field("you", max_length=120)
+    note: str = Field("", max_length=500)
+    certify: bool = True
+
+
+class CertifyFieldBody(BaseModel):
+    key: str = Field(..., min_length=1, max_length=500)
+    by: str = Field("you", max_length=120)
+    note: str = Field("", max_length=500)
+    certify: bool = True
+
+
+class SqlAttrBody(BaseModel):
+    thing: str = Field(..., min_length=1, max_length=200)
+    name: str = Field(..., min_length=1, max_length=120)
+    expression: str = Field(..., min_length=1, max_length=20_000)
+    description: str = Field("", max_length=800)
+    by: str = Field("you", max_length=120)
+    certify: bool = False
+
+
+class SqlAttrValidateBody(BaseModel):
+    expression: str = Field(..., min_length=1, max_length=20_000)
+    thing: str | None = None
+
+
+class CertifySqlBody(BaseModel):
+    by: str = Field("you", max_length=120)
+    note: str = Field("", max_length=500)
 
 
 class ContextRequest(BaseModel):
@@ -108,6 +151,7 @@ class AskRequest(BaseModel):
 
 
 def register(app, platform, error) -> None:
+    from api import auth as api_auth
 
     def guard(fn):
         from agent.llm import AgentLLMError
@@ -132,6 +176,12 @@ def register(app, platform, error) -> None:
         return {"configured": not client.mock and mn.ai_enabled(), "model": client.model,
                 "samples_per_column": mn.sample_count()}
 
+    def who(request: Request) -> str:
+        return api_auth.user_from(request)
+
+    def access(request: Request, oid: str):
+        reg.require_access(platform(request).layer.graph, oid, who(request))
+
     def summary(graph, oid: str) -> dict:
         v = simple.view(graph, oid)
         return {k: v[k] for k in ("id", "name", "domain", "sources", "metadata", "version",
@@ -145,12 +195,14 @@ def register(app, platform, error) -> None:
     @app.get("/api/onto")
     def onto_list(request: Request):
         g = platform(request).layer.graph
-        return {"ontologies": [summary(g, o["id"]) for o in reg.list_ontologies(g)],
+        rows = reg.list_ontologies(g, owner_email=who(request) or None)
+        return {"ontologies": [summary(g, o["id"]) for o in rows],
                 "ai": ai_status(), "roles": mn.ROLES}
 
     @app.post("/api/onto/build")
     def onto_build(request: Request, body: BuildRequest):
         state = platform(request)
+        owner = who(request)
         if not body.sources and not body.paths and not body.metadata:
             raise error(400, "BadRequest", "connect at least one data source or give a "
                         "semantic model / data dictionary")
@@ -175,11 +227,20 @@ def register(app, platform, error) -> None:
                 say(f"Connecting {item.path}")
                 loaded = state.add_source(item.path, item.name, progress=say)
                 sources.append(loaded["id"])
+            for path in body.process_paths:
+                guard(lambda p=path: paths.check(p))
+            for path in body.query_history_paths:
+                guard(lambda p=path: paths.check(p))
             return simple.create_and_build(
                 state.layer, body.name, sources, metadata=body.metadata,
                 domain=body.domain, problem=body.problem, client=ai_client(),
                 progress=say, mode=body.mode, repository=body.repository,
-                customer_glossary=body.customer_glossary)
+                customer_glossary=body.customer_glossary,
+                customer_process=body.customer_process,
+                process_paths=body.process_paths,
+                query_history=body.query_history,
+                query_history_paths=body.query_history_paths,
+                owner_email=owner)
 
         job_id = state.start_job(work, label="build ontology")
         return JSONResponse(status_code=202, content={"job_id": job_id,
@@ -203,17 +264,20 @@ def register(app, platform, error) -> None:
         """How well a built ontology fits the industry reference model it was
         started from: standard relationships present vs expected, and a fit %."""
         from knowledge import alignment, repository as kr
+        access(request, oid)
         g = platform(request).layer.graph
         item = reg.get_item(g, oid, "meaning", "knowledge:repository", missing_ok=True)
         name = (item or {"payload": {}})["payload"].get("name")
         if not name:
-            return {"repository": None, "fit_pct": None, "concepts_matched": 0,
-                    "links_expected": 0, "links_present": 0, "links_missing": []}
+            return {"repository": None, "repository_key": None, "fit_pct": None,
+                    "concepts_matched": 0, "links_expected": 0, "links_present": 0,
+                    "links_missing": []}
         return guard(lambda: alignment.align(simple.view(g, oid), kr.load(name)))
 
     @app.get("/api/onto/{oid}/glossary")
     def onto_glossary_get(oid: str, request: Request):
         from knowledge import customer as kc
+        access(request, oid)
         g = platform(request).layer.graph
         return {"terms": guard(lambda: kc.load(g, oid).all())}
 
@@ -221,6 +285,7 @@ def register(app, platform, error) -> None:
     def onto_glossary(oid: str, request: Request, body: GlossaryBody):
         """Upload the customer's glossary for an existing ontology and rebuild so
         their definitions take effect (marked 'customer')."""
+        access(request, oid)
         state = platform(request)
         from knowledge import customer as kc
         terms = kc.parse_glossary(body.text)
@@ -235,11 +300,13 @@ def register(app, platform, error) -> None:
 
     @app.get("/api/onto/{oid}")
     def onto_view(oid: str, request: Request):
+        access(request, oid)
         g = platform(request).layer.graph
         return guard(lambda: full_view(g, oid))
 
     @app.post("/api/onto/{oid}/rebuild")
     def onto_rebuild(oid: str, request: Request):
+        access(request, oid)
         state = platform(request)
         guard(lambda: reg.get(state.layer.graph, oid))
         job_id = state.start_job(
@@ -250,6 +317,7 @@ def register(app, platform, error) -> None:
 
     @app.post("/api/onto/{oid}/metadata")
     def onto_metadata(oid: str, request: Request, body: MetadataRequest):
+        access(request, oid)
         state = platform(request)
         guard(lambda: reg.get(state.layer.graph, oid))
         from api import paths
@@ -264,6 +332,7 @@ def register(app, platform, error) -> None:
 
     @app.post("/api/onto/{oid}/context")
     def onto_context(oid: str, request: Request, body: ContextRequest):
+        access(request, oid)
         layer = platform(request).layer
         out = guard(lambda: simple.add_context(layer, oid, body.text, client=ai_client(),
                                                by=body.by or "you"))
@@ -273,11 +342,13 @@ def register(app, platform, error) -> None:
     def onto_review(oid: str, request: Request):
         """Review by exception: only what the data could not settle, ranked."""
         from ontology import review
+        access(request, oid)
         return guard(lambda: review.queue(platform(request).layer.graph, oid))
 
     @app.post("/api/onto/{oid}/review")
     def onto_review_decide(oid: str, request: Request, body: ReviewRequest):
         from ontology import review
+        access(request, oid)
         layer = platform(request).layer
         out = guard(lambda: review.decide(layer, oid, body.targets, body.decision,
                                           by=body.by or "you", thing=body.thing, note=body.note))
@@ -286,6 +357,7 @@ def register(app, platform, error) -> None:
     @app.post("/api/onto/{oid}/review/undo")
     def onto_review_undo(oid: str, request: Request, body: UndoRequest):
         from ontology import review
+        access(request, oid)
         layer = platform(request).layer
         out = guard(lambda: review.undo(layer, oid, body.target, by=body.by or "you"))
         return {**out, "ontology": full_view(layer.graph, oid)}
@@ -297,34 +369,107 @@ def register(app, platform, error) -> None:
         `ai=false` returns the data's own suggestions at once; with the AI
         they are picked and completed, and cached until the ontology changes."""
         from ontology import suggest
+        access(request, oid)
         layer = platform(request).layer
         guard(lambda: reg.get(layer.graph, oid))
         return guard(lambda: suggest.suggest(layer, oid, kind, client=ai_client() if ai else None))
 
     @app.put("/api/onto/{oid}/fields")
     def onto_field(oid: str, request: Request, body: FieldEdit):
+        access(request, oid)
         layer = platform(request).layer
         guard(lambda: simple.edit_field(layer, oid, body.key, by=body.by or "you",
                                         label=body.label, meaning=body.meaning,
                                         role=body.role, unit=body.unit))
         return full_view(layer.graph, oid)
 
+    @app.post("/api/onto/{oid}/fields/certify")
+    def onto_certify_field(oid: str, request: Request, body: CertifyFieldBody):
+        """Mark a column attribute as certified (person reviewed its meaning)."""
+        from ontology import term_attrs as ta
+        access(request, oid)
+        layer = platform(request).layer
+        if body.certify:
+            guard(lambda: ta.certify_field(layer, oid, body.key, by=body.by or "you",
+                                           note=body.note or ""))
+        else:
+            guard(lambda: ta.uncertify_field(layer, oid, body.key, by=body.by or "you"))
+        return full_view(layer.graph, oid)
+
     @app.put("/api/onto/{oid}/things")
     def onto_thing(oid: str, request: Request, body: ThingEdit):
+        access(request, oid)
         layer = platform(request).layer
         guard(lambda: simple.edit_thing(layer, oid, body.key, by=body.by or "you",
                                         name=body.name, description=body.description,
                                         name_field=body.name_field))
         return full_view(layer.graph, oid)
 
+    @app.post("/api/onto/{oid}/things/certify")
+    def onto_certify_thing(oid: str, request: Request, body: CertifyThingBody):
+        """Mark a Data thing as certified (reviewed) for agents and Ask."""
+        from ontology import term_attrs as ta
+        access(request, oid)
+        layer = platform(request).layer
+        if body.certify:
+            guard(lambda: ta.certify_thing(layer, oid, body.key, by=body.by or "you",
+                                           note=body.note or ""))
+        else:
+            guard(lambda: ta.uncertify_thing(layer, oid, body.key, by=body.by or "you"))
+        return full_view(layer.graph, oid)
+
+    @app.get("/api/onto/{oid}/sql-attributes")
+    def onto_sql_attrs(oid: str, request: Request, thing: str | None = None):
+        from ontology import term_attrs as ta
+        access(request, oid)
+        return {"items": guard(lambda: ta.list_sql_attrs(
+            platform(request).layer.graph, oid, concept=thing))}
+
+    @app.post("/api/onto/{oid}/sql-attributes/validate")
+    def onto_sql_validate(oid: str, request: Request, body: SqlAttrValidateBody):
+        from ontology import term_attrs as ta
+        access(request, oid)
+        return guard(lambda: ta.validate_sql_attr(
+            platform(request).layer, oid, body.expression, concept=body.thing))
+
+    @app.post("/api/onto/{oid}/sql-attributes")
+    def onto_sql_create(oid: str, request: Request, body: SqlAttrBody):
+        from ontology import term_attrs as ta
+        access(request, oid)
+        layer = platform(request).layer
+        guard(lambda: ta.upsert_sql_attr(
+            layer, oid, concept=body.thing, name=body.name,
+            expression=body.expression, description=body.description,
+            by=body.by or "you", certify=body.certify))
+        return full_view(layer.graph, oid)
+
+    @app.post("/api/onto/{oid}/sql-attributes/{attr_key:path}/certify")
+    def onto_sql_certify(oid: str, attr_key: str, request: Request, body: CertifySqlBody):
+        from ontology import term_attrs as ta
+        access(request, oid)
+        layer = platform(request).layer
+        guard(lambda: ta.certify_sql_attr(layer, oid, attr_key, by=body.by or "you",
+                                          note=body.note or ""))
+        return full_view(layer.graph, oid)
+
+    @app.delete("/api/onto/{oid}/sql-attributes/{attr_key:path}")
+    def onto_sql_delete(oid: str, attr_key: str, request: Request):
+        from ontology import term_attrs as ta
+        access(request, oid)
+        layer = platform(request).layer
+        guard(lambda: ta.delete_sql_attr(layer, oid, attr_key, by="you"))
+        return full_view(layer.graph, oid)
+
     @app.get("/api/onto/{oid}/things/{key}/name-fields")
     def onto_name_fields(oid: str, key: str, request: Request):
         from ontology import look
+        access(request, oid)
         layer = platform(request).layer
         return {"candidates": guard(lambda: look.name_candidates(layer, oid, key))}
 
     @app.delete("/api/onto/{oid}")
     def onto_delete(oid: str, request: Request):
+        access(request, oid)
         guard(lambda: reg.delete_ontology(platform(request).layer.graph, oid))
         return {"deleted": oid}
 
@@ -332,6 +477,7 @@ def register(app, platform, error) -> None:
     def onto_ask(oid: str, request: Request, body: AskRequest):
         """Ontology Ask: this ontology's terms, rules, and catalogue SQL only."""
         from ontology import ask
+        access(request, oid)
         layer = platform(request).layer
         return guard(lambda: ask.ask(layer, oid, body.question, client=ai_client(),
                                      version=body.version, max_rows=body.max_rows))
@@ -340,13 +486,17 @@ def register(app, platform, error) -> None:
     def global_chat(oid: str, request: Request, body: AskRequest):
         """Global Chat: ontology + knowledge graph + semantic + context."""
         from ontology import chat as onto_chat
+        access(request, oid)
         layer = platform(request).layer
+        user = who(request) or "anonymous"
         return guard(lambda: onto_chat.chat(layer, oid, body.question, client=ai_client(),
-                                            version=body.version, max_rows=body.max_rows))
+                                            version=body.version, max_rows=body.max_rows,
+                                            user_key=user))
 
     @app.get("/api/onto/{oid}/ossie")
     def onto_ossie(oid: str, request: Request, version: int | None = None):
         from ontology import ossie
+        access(request, oid)
         text = guard(lambda: ossie.to_ossie(platform(request).layer.graph, oid, version))
         return Response(text, media_type="application/yaml", headers={
             "Content-Disposition": f'attachment; filename="{oid}.ossie.yaml"'})
@@ -356,16 +506,19 @@ def register(app, platform, error) -> None:
         """The ontology as a Strata Model v1 document (docs/spec/strata-model.schema.json):
         give it back as a metadata file to use it exactly, on any copy of the data."""
         from ontology import contract
+        access(request, oid)
         doc = guard(lambda: contract.to_contract(platform(request).layer.graph, oid, version))
         return JSONResponse(doc, headers={
             "Content-Disposition": f'attachment; filename="{oid}.strata-model.json"'})
 
     @app.get("/api/onto/{oid}/nexus")
     def onto_nexus(oid: str, request: Request, version: int | None = None):
+        access(request, oid)
         return guard(lambda: simple.for_excel(platform(request).layer.graph, oid, version))
 
     @app.get("/api/onto/{oid}/excel")
     def onto_excel(oid: str, request: Request, version: int | None = None):
+        access(request, oid)
         data = guard(lambda: simple.to_xlsx(platform(request).layer.graph, oid, version))
         return Response(data, media_type="application/vnd.openxmlformats-officedocument."
                         "spreadsheetml.sheet", headers={
@@ -373,6 +526,7 @@ def register(app, platform, error) -> None:
 
     @app.get("/api/onto/{oid}/use")
     def onto_use(oid: str, request: Request):
+        access(request, oid)
         g = platform(request).layer.graph
         v = guard(lambda: simple.view(g, oid))
         base = str(request.base_url).rstrip("/")

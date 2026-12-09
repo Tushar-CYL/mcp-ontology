@@ -22,8 +22,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import duckdb
-
 from ontology.keys import pick_key, profile_sql
 from ontology.rdf import RDF_TYPES, tables_for as rdf_tables
 from ontology.schema import Column, ForeignKey, Schema, Table
@@ -41,12 +39,27 @@ class SourceError(Exception):
     """Raised with an explanation a person can act on, never a stack trace."""
 
 
-def connect(source: str, name: str | None = None) -> Schema:
-    """Point this at anything. Get back a Schema."""
-    import duckdb
+def _on_postgres() -> bool:
+    from knowledge_graph.store import backend
+    return backend() == "postgres"
 
+
+def _engine():
+    """Where files are read and profiled: Postgres (files staged into the
+    `stage` schema), or an in-memory DuckDB on the legacy backend."""
+    if _on_postgres():
+        from knowledge_graph.pg_files import STAGE
+        from knowledge_graph.pg_store import PgConnection, pg_url
+        return PgConnection(pg_url(), STAGE)
+    import duckdb
     con = duckdb.connect(":memory:")
     con.execute("SET enable_progress_bar = false")
+    return con
+
+
+def connect(source: str, name: str | None = None) -> Schema:
+    """Point this at anything. Get back a Schema."""
+    con = _engine()
     try:
         if re.match(r"^https?://", source, re.I):
             return _from_http(con, source, name)
@@ -276,6 +289,72 @@ def _from_http(con, url: str, name: str | None) -> Schema:
         raise SourceError(f"could not read the downloaded file: {exc}") from exc
 
 
+class _Answers:
+    """Rows fetched ahead of time, in the shape `con.execute(...)` returns."""
+
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class _Prefetched:
+    """A connection whose answers for some queries were computed in parallel.
+
+    Reading a folder runs the same three queries per file (describe, count,
+    profile). On Postgres each file is loaded and profiled on its own
+    connection, several at once; the file loop below then reads the answers
+    from here instead of waiting for each file in turn."""
+
+    def __init__(self, con, answers: dict):
+        self._con, self._answers = con, answers
+
+    def execute(self, sql, args=None):
+        if not args and sql in self._answers:
+            return _Answers(self._answers[sql])
+        return self._con.execute(sql, args) if args is not None else self._con.execute(sql)
+
+    def __getattr__(self, name):
+        return getattr(self._con, name)
+
+
+def _prefetch_files(con, files: list[Path]):
+    from concurrent.futures import ThreadPoolExecutor
+    import os as _os
+    from knowledge_graph.pg_store import PgConnection
+    tabular = [f for f in files if f.suffix.lower() in FILE_TYPES]
+    if len(tabular) < 2 or not isinstance(con, PgConnection):
+        return con
+    answers: dict = {}
+
+    def one(f: Path):
+        ref = f"{FILE_TYPES[f.suffix.lower()]}('{_escape(str(f))}')"
+        c = PgConnection(con.url, con.schema)
+        try:
+            q1 = f"DESCRIBE SELECT * FROM {ref}"
+            cols = c.execute(q1).fetchall()
+            q2 = f"SELECT count(*) FROM {ref}"
+            rows = c.execute(q2).fetchall()
+            out = {q1: cols, q2: rows}
+            if rows and rows[0][0]:
+                q3 = profile_sql((f.stem.lower() or "table"), [x[0] for x in cols], ref)
+                out[q3] = c.execute(q3).fetchall()
+            return out
+        except Exception:                          # noqa: BLE001 - the file loop reports it
+            return {}
+        finally:
+            c.close()
+    workers = int(_os.environ.get("STRATA_BUILD_WORKERS", "6"))
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(tabular)))) as pool:
+        for got in pool.map(one, tabular):
+            answers.update(got)
+    return _Prefetched(con, answers)
+
+
 def _from_files(con, files: list[Path], name: str,
                 warnings: list[str] | None = None) -> Schema:
     """Read a list of files into one Schema.
@@ -289,6 +368,8 @@ def _from_files(con, files: list[Path], name: str,
     readers: dict[str, str] = {}
     warnings = list(warnings or [])
     used_names: set[str] = set()
+    if _on_postgres():
+        con = _prefetch_files(con, files)
 
     for f in files:
         # DuckDB is happy to read a zero-byte file as a one-column, zero-row
@@ -420,13 +501,23 @@ def _load_sqlite(con) -> None:
 
 
 def _from_db_file(con, path: Path, name: str | None) -> Schema:
+    if _on_postgres():
+        if path.suffix.lower() == ".duckdb":
+            raise SourceError(
+                f"{path.name} is a DuckDB file. Strata now stores everything in Postgres "
+                "and no longer reads DuckDB files.\n"
+                f"  Export it to CSV, Parquet or SQLite and connect that instead.")
+        from ontology.anydb import sqlite_schema
+        schema = sqlite_schema(con, path, name or path.stem)
+        schema.warnings.append("read through Python's sqlite3 into Postgres")
+        return schema
     if path.suffix.lower() == ".duckdb":
         con.execute(f"ATTACH '{_escape(str(path))}' AS src (READ_ONLY)")
         return _from_attached(con, "src", name or path.stem,
                               origin=str(path))
     try:
         _load_sqlite(con)
-    except duckdb.Error as exc:
+    except Exception as exc:  # noqa: BLE001 - duckdb.Error
         # Locked-down Windows machines (Smart App Control / WDAC) can block
         # DuckDB's sqlite extension. Python's own sqlite3 is always there,
         # so read the file through it into Parquet instead of failing.
@@ -456,6 +547,9 @@ def _from_url(con, url: str, name: str | None) -> Schema:
     from ontology.anydb import schema_from_url
     ext = {"postgres": "postgres", "postgresql": "postgres",
            "mysql": "mysql"}.get(kind)
+    if ext and _on_postgres():
+        # On Postgres the driver path reads the source (no DuckDB attach).
+        return _wrap_anydb(lambda: schema_from_url(con, url, name))
     if ext:
         # DuckDB's own extension is fastest (no copy through Python). It is
         # not always available (the MySQL one is blocked by application

@@ -110,10 +110,14 @@ def build_contracts(layer, ontology_id: str) -> list[dict]:
     return out
 
 
-def publish_version(layer, ontology_id: str, by: str, notes: str = "") -> dict:
+def publish_version(layer, ontology_id: str, by: str, notes: str = "",
+                    state: str = "published", meta: dict | None = None) -> dict:
+    """Freeze owners, data contracts and every approved item as a version.
+    ``state="draft"`` makes a working snapshot instead of a live version."""
     assign_owners(layer.graph, ontology_id)
     build_contracts(layer, ontology_id)
-    return reg.publish(layer.graph, ontology_id, by=by, notes=notes)
+    return reg.publish(layer.graph, ontology_id, by=by, notes=notes,
+                       state=state, meta=meta)
 
 
 # --------------------------------------------------------------- exports

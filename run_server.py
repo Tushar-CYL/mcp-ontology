@@ -113,6 +113,10 @@ def main(argv=None) -> int:
                         help="rebuild the web app even if it looks up to date")
     parser.add_argument("--no-build", action="store_true",
                         help="never run npm: serve the web app that is already built, if any")
+    parser.add_argument("--embedded", action="store_true",
+                        default=os.environ.get("STRATA_EMBEDDED", "").lower() in ("1", "true", "yes"),
+                        help="no Postgres: keep everything in embedded DuckDB files under data/ "
+                             "(for machines that cannot run Postgres or Docker)")
     parser.add_argument("--layers", default=os.environ.get("STRATA_LAYERS", ""),
                         help="layers to offer: ontology, graph, semantic, context, agents "
                              "(comma separated; default all; the ontology is always on)")
@@ -123,6 +127,10 @@ def main(argv=None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     os.environ["STRATA_LAYERS"] = ",".join(chosen)
+    os.environ.setdefault("STRATA_SCHEDULER", "1")          # scheduled refresh of live ontologies
+    if args.embedded:
+        os.environ["STRATA_GRAPH_BACKEND"] = "duckdb"      # graph, ontology, registry
+        os.environ["STRATA_APP_DB"] = "duckdb"             # chat, reports, metrics, memory
 
     if args.no_ui:
         has_ui = False
@@ -143,6 +151,8 @@ def main(argv=None) -> int:
         if args.no_ui:
             print("  For the web app run:  cd frontend && npm run dev  "
                   "-> http://localhost:5173", flush=True)
+    if args.embedded:
+        print("  Embedded mode: no Postgres needed (DuckDB files under data/)", flush=True)
     if chosen != api_layers.LAYERS:
         print(f"  Layers on: {', '.join(chosen)}", flush=True)
     print("=" * 60 + "\n", flush=True)

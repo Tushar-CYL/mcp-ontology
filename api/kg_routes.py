@@ -67,6 +67,34 @@ def register(app, platform, error) -> None:
         return guard(lambda: kg.path(platform(request).layer, oid, (from_set, from_key),
                                      (to_set, to_key), max_hops=max_hops))
 
+    @app.get("/api/kg/{oid}/validate")
+    def kg_validate(oid: str, request: Request):
+        """Graph validation: every edge joins real records, and duplicate /
+        unresolved identity surfaced (schema-level vs record-level kept distinct)."""
+        from knowledge_graph import validate as kgv
+        return guard(lambda: kgv.validate_graph(platform(request).layer, oid))
+
+    @app.post("/api/kg/{oid}/resolve")
+    def kg_resolve(oid: str, request: Request):
+        """Resolve all current validation issues as a governed, logged pass,
+        streaming one step per issue so the UI can show the fix live."""
+        import json as _json
+
+        from fastapi.responses import StreamingResponse
+
+        from knowledge_graph.kg_resolve import resolve_steps
+
+        layer = platform(request).layer
+
+        def stream():
+            try:
+                for step in resolve_steps(layer, oid):
+                    yield f"data: {_json.dumps(step, default=str)}\n\n"
+            except Exception as exc:  # noqa: BLE001
+                yield f"data: {_json.dumps({'type': 'error', 'text': str(exc)[:200]})}\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
     @app.get("/api/kg/{oid}/sample")
     def kg_sample(oid: str, request: Request):
         return guard(lambda: kg.sample(platform(request).layer, oid))

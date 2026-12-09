@@ -101,7 +101,7 @@ def register(app, platform, error) -> None:
         g = graph(request)
         out = []
         for o in reg.list_ontologies(g):
-            versions = reg.versions(g, o["id"])
+            versions = reg.published_versions(g, o["id"])
             out.append({**o, "version": versions[-1]["version"] if versions else None,
                         "maturity": maturity.score(g, o["id"])["level"]})
         return {"ontologies": out}
@@ -183,9 +183,17 @@ def register(app, platform, error) -> None:
     @app.post("/api/eo/{oid}/publish")
     def eo_publish(oid: str, request: Request, body: PublishRequest):
         layer = platform(request).layer
-        return guard(lambda: pub.version_info(
-            layer.graph, oid,
-            pub.publish_version(layer, oid, by=body.by, notes=body.notes)["version"]))
+
+        def go():
+            from ontology import simple
+            if simple.MANAGED.get():
+                # Inside the app nothing goes live without certification.
+                from ontology import lifecycle
+                number = lifecycle.publish(layer, oid, by=body.by, notes=body.notes)["version"]
+            else:
+                number = pub.publish_version(layer, oid, by=body.by, notes=body.notes)["version"]
+            return pub.version_info(layer.graph, oid, number)
+        return guard(go)
 
     @app.get("/api/eo/{oid}/versions")
     def eo_versions(oid: str, request: Request):

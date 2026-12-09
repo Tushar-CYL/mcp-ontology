@@ -12,8 +12,10 @@ const app = readFileSync(resolve(src, 'App.tsx'), 'utf-8')
 const shell = readFileSync(resolve(src, 'layout/AppShell.tsx'), 'utf-8')
 
 describe('app routes', () => {
-  it('opens on the Ontology tool', () => {
-    expect(app).toMatch(/<Route index element=\{<Navigate to="\/tools\/ontology" replace \/>\} \/>/)
+  it('opens on the landing page, and the tools live under /tools', () => {
+    expect(app).toMatch(/<Route path="\/" element=\{<LandingPage \/>\} \/>/)
+    expect(app).toMatch(/path="tools\/ontology" element=\{<SimpleOntology \/>\}/)
+    expect(app).toMatch(/path="repository" element=\{<Repository \/>\}/)
   })
 
   it('keeps /home only as a redirect to the Ontology tool', () => {
@@ -25,5 +27,33 @@ describe('app routes', () => {
   it('has no sidebar link to the removed page', () => {
     expect(shell).not.toMatch(/to: '\/home'/)
     expect(shell).not.toMatch(/Four tools/)
+  })
+
+  it('shows the product journey without Connect or Decision apps', () => {
+    expect(shell).toMatch(/label: 'Ontology'/)
+    expect(shell).toMatch(/label: 'Data'/)
+    expect(shell).toMatch(/label: 'Knowledge graph'/)
+    expect(shell).toMatch(/label: 'Chat with data'/)
+    expect(shell).not.toMatch(/label: 'Connect'/)
+    expect(shell).not.toMatch(/label: 'Decision apps'/)
+  })
+
+  it('redirects old Connect / agents / accelerate routes away', () => {
+    expect(app).toMatch(/path="onboarding" element=\{<Navigate to="\/tools\/ontology\/new"/)
+    expect(app).toMatch(/path="agents" element=\{<Navigate to="\/tools\/ontology"/)
+    expect(app).toMatch(/path="tools\/ontology-advanced" element=\{<Navigate to="\/tools\/ontology"/)
+  })
+})
+
+describe('ontology layers UI', () => {
+  const simple = readFileSync(resolve(src, 'pages/ontology/SimpleOntology.tsx'), 'utf-8')
+  const foundation = readFileSync(resolve(src, 'pages/ontology/FoundationLayers.tsx'), 'utf-8')
+
+  it('has Data as its own page and Domain/Process panels, no Accelerate', () => {
+    expect(app).toMatch(/path="data" element=\{<DataPage \/>\}/)
+    expect(simple).not.toMatch(/accelerate/)
+    expect(foundation).toMatch(/export function DomainPanel/)
+    expect(foundation).toMatch(/export function ProcessPanel/)
+    expect(foundation).not.toMatch(/AcceleratePanel/)
   })
 })

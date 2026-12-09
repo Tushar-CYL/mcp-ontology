@@ -1,76 +1,113 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
-  ArrowRight, Check, ChevronLeft, CircleCheck, CircleDashed, Copy, Download, FileJson, GitBranch, KeyRound,
-  Link2, Lock, MessageSquarePlus, Pencil, Plus, Search, Send, Share2, ShieldCheck, Table2, Trash2,
-  TriangleAlert, Waypoints, X,
+  ArrowRight, Check, ChevronLeft, CircleCheck, CircleDashed, Filter, KeyRound,
+  Link2, List, Lock, Pencil, Plus, Search, TriangleAlert, X,
 } from 'lucide-react'
 import { api, describeError } from '../../api/client'
-import { DownloadLink } from '../../components/DownloadLink'
-import { UseElsewhere } from '../../components/UseElsewhere'
-import { useSuggestions } from '../../hooks/useSuggestions'
-import type { OntoAsk, OntoCheck, OntoField, OntoThing, OntoView as View } from '../../api/types'
+import type { OntoCheck, OntoField, OntoThing, OntoView as View } from '../../api/types'
 import { Button } from '../../components/Button'
 import { useToast } from '../../context/ToastContext'
-import { useAsync } from '../../hooks/useAsync'
-import { readSession } from '../../session'
 import { cx } from '../../utils/cx'
 import {
   CHECK, SET_BY, conflictCount, filterFields,
   formatCount, matchLabel, relatedThings, thingProof,
 } from '../../utils/onto'
+import { ActionsPanel } from './ActionsPanel'
+import { AskAboutButton, OntologyAssistant } from './OntologyAssistant'
 import { OntoMap } from './OntoMap'
-import { RulesPanel } from './RulesPanel'
 import { WhatDepends } from '../../components/WhatDepends'
-export type Tab = 'overview' | 'map' | 'ask' | 'use'
+export type Tab = 'overview' | 'map' | 'actions'
 
 const CHECK_ICON: Record<OntoCheck, typeof CircleCheck> = {
   verified: CircleCheck, conflict: TriangleAlert, unchecked: CircleDashed,
 }
 
 /** The ontology: overview (things and fields), map, and how to use it. */
-export function OntologyView({ view, tab, onTab, onChange }: {
+export function OntologyView({ view, tab, onTab, onChange, preferredRepo,
+  oid, others = [], onSwitch, onNew, onAll }: {
   view: View
   tab: Tab
   onTab: (tab: Tab) => void
   onChange: (next?: View) => void
   onDeleted: () => void
+  preferredRepo?: string | null
+  oid?: string
+  others?: Array<{ id: string; name: string }>
+  onSwitch?: (id: string) => void
+  onNew?: () => void
+  onAll?: () => void
 }) {
   const [selected, setSelected] = useState<string | null>(null)
   const [onlyConflicts, setOnlyConflicts] = useState(false)
+  const [seedAsk, setSeedAsk] = useState<string | null>(null)
+  const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null)
+  const [countHost, setCountHost] = useState<HTMLDivElement | null>(null)
+  const showListTools = tab === 'overview' && !selected
 
-  const locked = tab === 'overview' || tab === 'ask' || tab === 'map'
+  /** Seed the right-side assistant — never opens a separate Ask tab. */
+  const openAsk = (question: string) => {
+    setSeedAsk(question)
+  }
+
+  const locked = tab === 'overview' || tab === 'map' || tab === 'actions'
+  const showAssistant = tab === 'overview' || tab === 'map' || tab === 'actions'
+  // Overview / Map / Actions live in the Ontology side-nav — no duplicate top tabs.
   return (
-    <div className={cx('onto', locked ? 'onto--locked' : 'onto--scroll')}>
-      <nav className="onto-tabs" role="tablist" aria-label="Views">
-        {([['overview', 'Overview', Table2], ['map', 'Map', Share2],
-          ['ask', 'Ask', MessageSquarePlus],
-          ['use', 'Use it', ArrowRight]] as const)
-          .map(([id, label, Icon]) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id}
-              className={cx('onto-tab', tab === id && 'is-active')} onClick={() => onTab(id)}>
-              <Icon size={15} aria-hidden="true" /> {label}
-            </button>
-          ))}
-      </nav>
-
-      {tab === 'overview' && !selected ? <KnowledgeFoundation view={view} /> : null}
-      {tab === 'overview' ? (
-        <Explorer view={view} selected={selected} onSelect={setSelected}
-          onlyConflicts={onlyConflicts} onOnlyConflicts={setOnlyConflicts} onChange={onChange} />
-      ) : null}
-      {tab === 'map' ? (
-        <div className="onto-fill">
-          <OntoMap view={view} selected={view.things.find((t) => t.key === selected)?.name}
-            onOpen={(key) => { setSelected(key); onTab('overview') }} />
+    <div className={cx('onto', locked ? 'onto--locked' : 'onto--scroll', showAssistant && 'onto--with-ask')}>
+      <div className="onto-toolbar">
+        {others.length > 1 && oid && onSwitch ? (
+          <select className="input input--sm" value={oid} aria-label="Switch ontology"
+            onChange={(e) => onSwitch(e.target.value)}>
+            {others.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+        ) : <strong className="onto-toolbar__name">{view.name}</strong>}
+        <div
+          className="onto-toolbar__count"
+          ref={setCountHost}
+          hidden={!showListTools}
+          aria-hidden={!showListTools}
+        />
+        <span className="onto-toolbar__spacer" />
+        <div
+          className="onto-toolbar__tools"
+          ref={setToolsHost}
+          hidden={!showListTools}
+          aria-hidden={!showListTools}
+        />
+        {onAll ? <Button variant="ghost" size="sm" icon={<List size={14} />} onClick={onAll}>All</Button> : null}
+        {onNew ? <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={onNew}>New</Button> : null}
+      </div>
+      <div className={cx('onto-shell', showAssistant && 'onto-shell--split')}>
+        <div className="onto-shell__main">
+          {tab === 'overview' ? (
+            <Explorer view={view} selected={selected} onSelect={setSelected}
+              onlyConflicts={onlyConflicts} onOnlyConflicts={setOnlyConflicts} onChange={onChange}
+              onAskAbout={openAsk}
+              toolsHost={showListTools ? toolsHost : null}
+              countHost={showListTools ? countHost : null} />
+          ) : null}
+          {tab === 'map' ? (
+            <div className="onto-fill">
+              <OntoMap view={view} selected={view.things.find((t) => t.key === selected)?.name}
+                onOpen={(key) => { setSelected(key); onTab('overview') }} />
+            </div>
+          ) : null}
+          {tab === 'actions' ? (
+            <div className="onto-fill onto-scroll">
+              <ActionsPanel oid={view.id} preferredRepo={preferredRepo ?? view.domain ?? null} />
+            </div>
+          ) : null}
         </div>
-      ) : null}
-      {tab === 'ask' ? <div className="onto-fill"><AskPanel view={view} /></div> : null}
-      {tab === 'use' ? (
-        <div className="onto-scroll">
-          <UseIt view={view} />
-        </div>
-      ) : null}
+        {showAssistant ? (
+          <OntologyAssistant
+            view={view}
+            seedQuestion={seedAsk}
+            onSeedConsumed={() => setSeedAsk(null)}
+          />
+        ) : null}
+      </div>
     </div>
   )
 }
@@ -80,19 +117,24 @@ const OBJECT_FILTERS = ['Terms', 'Column Attributes', 'SQL Attributes', 'Links',
 type HitKind = typeof OBJECT_FILTERS[number]
 type Hit = { id: string; kind: HitKind; title: string; body: string; path: string; thing: string }
 
-function Explorer({ view, selected, onSelect, onlyConflicts, onOnlyConflicts, onChange }: {
+function Explorer({ view, selected, onSelect, onlyConflicts, onOnlyConflicts, onChange, onAskAbout, toolsHost, countHost }: {
   view: View
   selected: string | null
   onSelect: (key: string | null) => void
   onlyConflicts: boolean
   onOnlyConflicts: (on: boolean) => void
   onChange: (next?: View) => void
+  onAskAbout?: (q: string) => void
+  toolsHost?: HTMLDivElement | null
+  countHost?: HTMLDivElement | null
 }) {
   const picked = selected && !selected.includes(':') ? `term:${selected}` : selected
   return (
     <>
       <div className="onto-fill" hidden={picked != null}>
-        <ThingList view={view} onOpen={(hit) => onSelect(hit.id)} />
+        <ThingList view={view} onOpen={(hit) => onSelect(hit.id)} onAskAbout={onAskAbout}
+          toolsHost={picked == null ? toolsHost : null}
+          countHost={picked == null ? countHost : null} />
       </div>
       {picked ? (
         <div className="onto-page onto-page--scroll">
@@ -108,59 +150,19 @@ function Explorer({ view, selected, onSelect, onlyConflicts, onOnlyConflicts, on
   )
 }
 
-/** Where this ontology's meanings came from, and how well it fits the industry
- *  model it was built from. Only shown when a reference foundation was used. */
-function KnowledgeFoundation({ view }: { view: View }) {
-  const align = useAsync((signal) => api.ontoAlignment(view.id, signal), [view.id, view.version])
-  const counts = view.things.reduce((acc, t) => {
-    acc[t.by] = (acc[t.by] ?? 0) + 1
-    return acc
-  }, {} as Record<string, number>)
-  const order: Array<{ by: OntoThing['by']; cls?: string }> = [
-    { by: 'customer', cls: 'is-customer' }, { by: 'standard', cls: 'is-standard' },
-    { by: 'you' }, { by: 'ai' }, { by: 'engine' }, { by: 'metadata' },
-  ]
-  const shown = order.filter((o) => counts[o.by])
-  const fit = align.data
-  // Nothing to show unless a foundation was used or there are provenance sources.
-  if (!fit?.repository && !counts.standard && !counts.customer) return null
-  return (
-    <section className="kfound" aria-label="Knowledge foundation">
-      <div className="kfound__row">
-        <span className="kfound__label">Where the meanings came from</span>
-        <div className="kfound__chips">
-          {shown.map((o) => (
-            <span key={o.by} className={cx('kfound__chip', o.cls)}>
-              <b>{counts[o.by]}</b> {SET_BY[o.by] ?? o.by}
-            </span>
-          ))}
-        </div>
-      </div>
-      {fit?.repository && fit.fit_pct != null ? (
-        <div className="kfound__row">
-          <span className="kfound__label">Fits the {fit.repository} model</span>
-          <div className="kfound__fit">
-            <span className={cx('kfound__pct', fit.fit_pct >= 80 ? 'is-ok' : 'is-warn')}>{fit.fit_pct}%</span>
-            <span className="muted">{fit.links_present} of {fit.links_expected} standard relationships present</span>
-            {fit.links_missing.length ? (
-              <span className="kfound__missing">Missing: {fit.links_missing.map((m) => m.text).join(' · ')}</span>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-    </section>
-  )
-}
-
-function ThingList({ view, onOpen }: {
+function ThingList({ view, onOpen, onAskAbout, toolsHost, countHost }: {
   view: View
   onOpen: (hit: Hit) => void
+  onAskAbout?: (q: string) => void
+  toolsHost?: HTMLDivElement | null
+  countHost?: HTMLDivElement | null
 }) {
   const navigate = useNavigate()
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [filterOpen, setFilterOpen] = useState(false)
   const [inDescription, setInDescription] = useState(true)
-  const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [objects, setObjects] = useState<Set<string>>(() => new Set(OBJECT_FILTERS))
   const [chip, setChip] = useState<'All' | HitKind>('All')
   const roles = [...new Set(view.things.flatMap((thing) => thing.fields.map((field) => field.role_label).filter(Boolean)))]
@@ -168,10 +170,38 @@ function ThingList({ view, onOpen }: {
   const [tags, setTags] = useState<Set<string>>(() => new Set(tagOptions))
   const dataOptions = [...new Set(view.sources.length ? view.sources : [view.name])]
   const [dataOn, setDataOn] = useState<Set<string>>(() => new Set(dataOptions))
+  const [draftObjects, setDraftObjects] = useState<Set<string>>(() => new Set(OBJECT_FILTERS))
+  const [draftTags, setDraftTags] = useState<Set<string>>(() => new Set(tagOptions))
+  const [draftDataOn, setDraftDataOn] = useState<Set<string>>(() => new Set(dataOptions))
+  const [draftInDescription, setDraftInDescription] = useState(true)
+  const searchBox = useRef<HTMLDivElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
     setTags(new Set(['Blanks', ...roles]))
     setDataOn(new Set(view.sources.length ? view.sources : [view.name]))
   }, [view.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (searchOpen) searchInput.current?.focus()
+  }, [searchOpen])
+  useEffect(() => {
+    if (!searchOpen && !filterOpen) return
+    const close = (event: MouseEvent) => {
+      const t = event.target as Node
+      if (searchOpen && searchBox.current && !searchBox.current.contains(t)) setSearchOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSearchOpen(false)
+        setFilterOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [searchOpen, filterOpen])
   const needle = query.trim().toLowerCase()
   const searching = needle.length > 0
   const termsOnly = objects.size === 1 && objects.has('Terms')
@@ -223,7 +253,7 @@ function ThingList({ view, onOpen }: {
       if (objects.has('Column Attributes')) for (const field of thing.fields) add({ id: `attr:${field.key}`, kind: 'Column Attributes', title: field.label || field.column, body: field.meaning, path: `Term: ${thing.name}`, thing: thing.key })
       if (objects.has('Columns')) for (const field of thing.fields) add({ id: `col:${field.key}`, kind: 'Columns', title: field.column, body: field.meaning, path: field.table || thing.tables[0] || '', thing: thing.key })
       if (objects.has('Links')) for (const link of view.links) if (link.from_thing === thing.name) add({ id: `link:${link.key}`, kind: 'Links', title: link.label, body: `${link.from} = ${link.to}`, path: link.to_thing, thing: thing.key })
-      if (objects.has('SQL Attributes')) for (const calc of view.calculations) if (calc.thing === thing.name) add({ id: `sql:${thing.key}:${calc.name}`, kind: 'SQL Attributes', title: calc.name, body: calc.description, path: thing.name, thing: thing.key })
+      if (objects.has('SQL Attributes')) for (const calc of view.calculations) if (calc.thing === thing.name) add({ id: `sql:${thing.key}:${calc.name || 'measure'}`, kind: 'SQL Attributes', title: calc.name || 'measure', body: calc.description || '', path: thing.name, thing: thing.key })
     }
     return out
   })()
@@ -241,6 +271,30 @@ function ThingList({ view, onOpen }: {
     const r = relatedThings(view.links, name)
     return r.direct.length + r.indirect.length
   }
+  const filtersActive = objects.size < OBJECT_FILTERS.length
+    || tags.size < tagOptions.length
+    || dataOn.size < dataOptions.length
+    || !inDescription
+  const openFilters = () => {
+    setDraftObjects(new Set(objects))
+    setDraftTags(new Set(tags))
+    setDraftDataOn(new Set(dataOn))
+    setDraftInDescription(inDescription)
+    setSearchOpen(false)
+    setFilterOpen(true)
+  }
+  const applyFilters = () => {
+    setObjects(new Set(draftObjects))
+    setTags(new Set(draftTags))
+    setDataOn(new Set(draftDataOn))
+    setInDescription(draftInDescription)
+    setChip('All')
+    if (draftObjects.size === 1 && draftObjects.has('Terms')) {
+      setDraft('')
+      setQuery('')
+    }
+    setFilterOpen(false)
+  }
   const resetAll = () => {
     setDraft('')
     setQuery('')
@@ -249,31 +303,70 @@ function ThingList({ view, onOpen }: {
     setTags(new Set(tagOptions))
     setDataOn(new Set(dataOptions))
     setInDescription(true)
+    setDraftObjects(new Set(OBJECT_FILTERS))
+    setDraftTags(new Set(tagOptions))
+    setDraftDataOn(new Set(dataOptions))
+    setDraftInDescription(true)
+    setFilterOpen(false)
+    setSearchOpen(false)
   }
+  const runSearch = () => {
+    setQuery(draft.trim())
+    setChip('All')
+  }
+
+  const toolbarTools = (
+    <div className="term-tools__actions" ref={searchBox}>
+      {searchOpen ? (
+        <form className="term-search__inline"
+          onSubmit={(event) => { event.preventDefault(); runSearch() }}>
+          <Search size={14} aria-hidden="true" />
+          <input ref={searchInput} value={draft} placeholder="Search terms…"
+            aria-label="Search terms"
+            onChange={(e) => {
+              setDraft(e.target.value)
+              if (!e.target.value.trim()) { setQuery(''); setChip('All') }
+            }} />
+          {draft ? (
+            <button type="button" aria-label="Clear search"
+              onClick={() => { setDraft(''); setQuery(''); setChip('All') }}>
+              <X size={13} />
+            </button>
+          ) : null}
+          <button type="button" className="term-search__inline-close" aria-label="Close search"
+            onClick={() => setSearchOpen(false)}>
+            <X size={14} />
+          </button>
+        </form>
+      ) : (
+        <button type="button" className={cx('term-icon-btn', searching && 'is-on')}
+          aria-label="Search" aria-expanded={false}
+          onClick={() => { setFilterOpen(false); setSearchOpen(true) }}>
+          <Search size={16} />
+        </button>
+      )}
+      <button type="button" className={cx('term-icon-btn', (filterOpen || filtersActive) && 'is-on')}
+        aria-label="Filters" aria-expanded={filterOpen}
+        onClick={() => { if (filterOpen) setFilterOpen(false); else { setSearchOpen(false); openFilters() } }}>
+        <Filter size={16} />
+        {filtersActive ? <span className="term-icon-btn__dot" aria-hidden="true" /> : null}
+      </button>
+    </div>
+  )
+
+  const countLabel = searching
+    ? `${shownHits.length} results`
+    : `${things.length} of ${view.things.length} terms`
 
   return (
     <div className="onto-page onto-page--fixed">
-      <div className="onto-page__chrome">
-        <div className="term-filters" aria-label="Filters">
-          <span className="term-filters__label">Filters</span>
-          <FilterMenu id="objects" open={openMenu} setOpen={setOpenMenu} label="Objects" options={[...OBJECT_FILTERS]} selected={objects} onChange={(next) => {
-            setObjects(next)
-            setChip('All')
-            if (next.size === 1 && next.has('Terms')) { setDraft(''); setQuery('') }
-          }} />
-          <FilterMenu id="tags" open={openMenu} setOpen={setOpenMenu} label="Tags" options={tagOptions} selected={tags} onChange={setTags} searchable />
-          <FilterMenu id="data" open={openMenu} setOpen={setOpenMenu} label="Data" options={dataOptions} selected={dataOn} onChange={setDataOn} />
-          <label className="term-filters__desc"><input type="checkbox" checked={inDescription} onChange={(e) => setInDescription(e.target.checked)} /> Search in description</label>
-        </div>
-        <form className="tlist-search" onSubmit={(event) => { event.preventDefault(); setQuery(draft.trim()); setChip('All') }}>
-          <Search size={16} aria-hidden="true" />
-          <input value={draft} placeholder="Search Terms..." aria-label="Search terms"
-            onChange={(e) => { setDraft(e.target.value); if (!e.target.value.trim()) { setQuery(''); setChip('All') } }} />
-          {draft ? <button type="button" aria-label="Clear search" onClick={() => { setDraft(''); setQuery(''); setChip('All') }}><X size={15} /></button> : null}
-          <Button type="submit" size="sm" variant="primary">Apply</Button>
-          <Button type="button" size="sm" variant="ghost" onClick={resetAll}>Reset</Button>
-        </form>
-        {searching ? (
+      {toolsHost ? createPortal(toolbarTools, toolsHost) : null}
+      {countHost ? createPortal(
+        <p className="onto-toolbar__count-text">{countLabel}</p>,
+        countHost,
+      ) : null}
+      {searching ? (
+        <div className="onto-page__chrome">
           <div className="hit-chips">
             <button type="button" className={chip === 'All' ? 'is-on' : ''} onClick={() => setChip('All')}>All {allHits.length}</button>
             {counts.map(([kind, count]) => (
@@ -283,10 +376,40 @@ function ThingList({ view, onOpen }: {
               }}>{kind} {count}</button>
             ))}
           </div>
-        ) : (
-          <p className="tlist-count">{things.length} of {view.things.length} terms</p>
-        )}
-      </div>
+        </div>
+      ) : null}
+      {filterOpen ? createPortal(
+        <div className="term-filter-modal" role="presentation"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setFilterOpen(false) }}>
+          <div className="term-filter-modal__card" role="dialog" aria-label="Filters" aria-modal="true"
+            onMouseDown={(e) => e.stopPropagation()}>
+            <header className="term-filter__head">
+              <strong>Filters</strong>
+              <button type="button" aria-label="Close filters" onClick={() => setFilterOpen(false)}>
+                <X size={16} />
+              </button>
+            </header>
+            <div className="term-filter__body">
+              <FilterSection label="Objects" options={[...OBJECT_FILTERS]}
+                selected={draftObjects} onChange={setDraftObjects} />
+              <FilterSection label="Tags" options={tagOptions}
+                selected={draftTags} onChange={setDraftTags} searchable />
+              <FilterSection label="Data" options={dataOptions}
+                selected={draftDataOn} onChange={setDraftDataOn} />
+              <label className="term-filters__desc">
+                <input type="checkbox" checked={draftInDescription}
+                  onChange={(e) => setDraftInDescription(e.target.checked)} />
+                Search in description
+              </label>
+            </div>
+            <footer className="term-filter__foot">
+              <Button type="button" size="sm" variant="ghost" onClick={resetAll}>Reset</Button>
+              <Button type="button" size="sm" variant="primary" onClick={applyFilters}>Apply</Button>
+            </footer>
+          </div>
+        </div>,
+        document.body,
+      ) : null}
       <div className="onto-page__scroll">
         {showCards ? (
           <div className="tlist">
@@ -305,11 +428,34 @@ function ThingList({ view, onOpen }: {
                 ['Records', t.records ? formatCount(t.records) : '–'],
                 ['Proved', String(proved)],
               ]
+              const openTerm = () => onOpen({
+                id: `term:${t.key}`, kind: 'Terms', title: t.name,
+                body: t.description, path: '', thing: t.key,
+              })
               return (
-                <button key={t.key} type="button" className="tlist-card" onClick={() => onOpen({ id: `term:${t.key}`, kind: 'Terms', title: t.name, body: t.description, path: '', thing: t.key })}>
+                <div
+                  key={t.key}
+                  className="tlist-card"
+                  role="button"
+                  tabIndex={0}
+                  onClick={openTerm}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTerm() }
+                  }}
+                >
                   <div className="tlist-card__head">
                     <div className="tlist-card__id"><h3>{t.name}</h3></div>
-                    <span className={cx('term__status', status.cls)}>{status.label}</span>
+                    <div className="tlist-card__meta">
+                      {onAskAbout ? (
+                        <AskAboutButton onClick={() => onAskAbout(
+                          `Explain "${t.name}" in "${view.name}" in detail: `
+                          + `definition, ${t.fields.length} fields, ${linkCount(t.name)} links, `
+                          + `${t.records ? formatCount(t.records) + ' records' : 'no record count'}, `
+                          + 'and what I should ask next.',
+                        )} />
+                      ) : null}
+                      <span className={cx('term__status', status.cls)}>{status.label}</span>
+                    </div>
                   </div>
                   <p className="tlist-card__desc">{t.description || 'No Description Available'}</p>
                   <div className="term-grid">
@@ -317,7 +463,7 @@ function ThingList({ view, onOpen }: {
                       <div key={label}><header>{label}</header><p><strong>{value}</strong></p></div>
                     ))}
                   </div>
-                </button>
+                </div>
               )
             })}
             {!things.length ? <p className="onto-list__empty">Nothing matches these filters.</p> : null}
@@ -404,7 +550,7 @@ function Opened({ view, picked, onlyConflicts, onOnlyConflicts, onChange, onOpen
   if (head === 'col' || head === 'attr') {
     const field = thing.fields.find((item) => item.key === rest)
     if (!field) return <p className="muted">This column is no longer in the ontology.</p>
-    return <ColumnPage view={view} thing={thing} field={field} attribute={head === 'attr'} />
+    return <ColumnPage view={view} thing={thing} field={field} attribute={head === 'attr'} onChange={onChange} />
   }
   if (head === 'link') {
     const link = view.links.find((item) => item.key === rest)
@@ -460,7 +606,7 @@ export function TablePage({ view, thing, table, onOpen }: { view: View; thing: O
       <div className="tcard">
         <div className="tcard__head"><h3>Columns ({columns.length})</h3></div>
         <table className="catalog__table">
-          <thead><tr><th>#</th><th>Name</th><th>Type</th><th>Certification</th></tr></thead>
+          <thead><tr><th>#</th><th>Name</th><th>Type</th><th>Data check</th><th>Certified</th></tr></thead>
           <tbody>
             {columns.map((field, index) => (
               <tr key={field.key}>
@@ -468,6 +614,7 @@ export function TablePage({ view, thing, table, onOpen }: { view: View; thing: O
                 <td><button type="button" onClick={() => onOpen(`col:${field.key}`)}>{field.column}</button></td>
                 <td>{field.type || 'text'}</td>
                 <td>{CHECK[field.check].label}</td>
+                <td>{field.certified ? 'Yes' : '—'}</td>
               </tr>
             ))}
           </tbody>
@@ -477,9 +624,24 @@ export function TablePage({ view, thing, table, onOpen }: { view: View; thing: O
   )
 }
 
-export function ColumnPage({ view, thing, field, attribute }: { view: View; thing: OntoThing; field: OntoField; attribute: boolean }) {
+export function ColumnPage({ view, thing, field, attribute, onChange }: {
+  view: View; thing: OntoThing; field: OntoField; attribute: boolean; onChange?: (next?: View) => void
+}) {
+  const toast = useToast()
+  const [certBusy, setCertBusy] = useState(false)
   const place = placeOf(field.table || thing.tables[0] || thing.name, view.sources[0] || view.name)
   const position = Math.max(1, thing.fields.findIndex((item) => item.key === field.key) + 1)
+  const toggleCertify = async () => {
+    if (!onChange) return
+    setCertBusy(true)
+    try {
+      onChange(await api.ontoCertifyField(view.id, field.key, !field.certified))
+    } catch (e) {
+      toast.push({ title: 'Certify failed', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setCertBusy(false)
+    }
+  }
   return (
     <section className="catalog" aria-label={attribute ? field.label : field.column}>
       <h2>{attribute ? field.label : field.column}</h2>
@@ -489,14 +651,23 @@ export function ColumnPage({ view, thing, field, attribute }: { view: View; thin
         {field.proof ? <p className="muted">{field.proof}</p> : null}
       </div>
       <div className="tcard">
-        <div className="tcard__head"><h3>Information</h3></div>
+        <div className="tcard__head">
+          <h3>Information</h3>
+          {onChange ? (
+            <Button size="sm" variant={field.certified ? 'ghost' : 'primary'} loading={certBusy}
+              onClick={toggleCertify}>
+              {field.certified ? 'Uncertify' : 'Certify attribute'}
+            </Button>
+          ) : null}
+        </div>
         <div className="catalog__facts">
           <div><span>{attribute ? 'Attribute' : 'Column'}</span><strong>{attribute ? field.label : field.column}</strong></div>
           <div><span>Data type</span><strong>{field.type || 'text'}</strong></div>
           <div><span>Table</span><strong>{place.table}</strong></div>
           <div><span>Position</span><strong>{position}</strong></div>
           <div><span>Role</span><strong>{field.role_label || '—'}</strong></div>
-          <div><span>Certification</span><strong>{CHECK[field.check].label}</strong></div>
+          <div><span>Data check</span><strong>{CHECK[field.check].label}</strong></div>
+          <div><span>Certified</span><strong>{field.certified ? `Yes${field.certified_by ? ` · ${field.certified_by}` : ''}` : 'Not yet'}</strong></div>
           <div><span>Set by</span><strong>{SET_BY[field.by] ?? field.by}</strong></div>
           <div><span>Term</span><strong>{thing.name}</strong></div>
         </div>
@@ -527,16 +698,21 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
   const [sqlText, setSqlText] = useState('')
   const [sqlNote, setSqlNote] = useState('')
   const [sqlDesc, setSqlDesc] = useState('')
-  const [madeSql, setMadeSql] = useState<Array<{ name: string; description: string; expression: string }>>([])
+  const [sqlBusy, setSqlBusy] = useState(false)
+  const [certBusy, setCertBusy] = useState(false)
   const fields = filterFields(thing.fields, query, onlyConflicts)
   const links = view.links.filter((l) => l.from_thing === thing.name || l.to_thing === thing.name)
-  const calcs = [...view.calculations.filter((c) => c.thing === thing.name), ...madeSql]
+  const calcs = view.calculations.filter((c) => c.thing === thing.name || c.thing_key === thing.key)
+  const processEdges = thing.process_edges?.length
+    ? thing.process_edges
+    : (view.process_links || []).filter((p) => p.thing === thing.name || p.thing_key === thing.key)
   const bad = conflictCount(thing)
   const { direct: related, indirect: relatedVia } = relatedThings(view.links, thing.name)
   const { disagrees, todo } = thingProof(thing)
-  const status = disagrees ? { label: `${disagrees} need a look`, cls: 'is-bad' }
-    : todo ? { label: `${todo} to check`, cls: 'is-warn' }
-      : { label: 'Confirmed by the data', cls: 'is-ok' }
+  const status = thing.certified ? { label: 'Certified', cls: 'is-ok' }
+    : disagrees ? { label: `${disagrees} need a look`, cls: 'is-bad' }
+      : todo ? { label: `${todo} to check`, cls: 'is-warn' }
+        : { label: 'Confirmed by the data', cls: 'is-ok' }
 
   const saveThing = async () => {
     try {
@@ -544,6 +720,16 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
       setRenaming(false)
     } catch (e) {
       toast.push({ title: 'Not saved', message: describeError(e).message, tone: 'error' })
+    }
+  }
+  const toggleCertify = async () => {
+    setCertBusy(true)
+    try {
+      onChange(await api.ontoCertifyThing(view.id, thing.key, !thing.certified))
+    } catch (e) {
+      toast.push({ title: 'Certify failed', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setCertBusy(false)
     }
   }
 
@@ -562,6 +748,11 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
                 {SET_BY[thing.by] ?? thing.by}
               </span>
             ) : null}
+            {thing.process_stage ? (
+              <span className="term__source" title="Process stage after domain remap">
+                Process · {thing.process_stage}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="term__actions">
@@ -573,6 +764,10 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
           ) : (
             <Button size="sm" variant="primary" icon={<Pencil size={14} />} onClick={() => setRenaming(true)}>Edit</Button>
           )}
+          <Button size="sm" variant={thing.certified ? 'ghost' : 'primary'} loading={certBusy}
+            onClick={toggleCertify}>
+            {thing.certified ? 'Uncertify' : 'Certify term'}
+          </Button>
           <Button size="sm" variant="primary" onClick={() => { setSqlOpen(true); setSqlNote('') }}>Create New SQL Attribute</Button>
         </div>
       </header>
@@ -644,13 +839,14 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
             </div>
             <div className="onto-fields">
               <div className="onto-fields__head" aria-hidden="true">
-                <span>Attribute Name</span><span>Description</span><span>Type</span><span>Certification</span><span />
+                <span>Attribute Name</span><span>Description</span><span>Type</span><span>Data check</span><span />
               </div>
               {fields.map((f) => editing === f.key ? (
                 <FieldEditor key={f.key} oid={view.id} field={f} roles={view.roles}
                   onDone={(next) => { setEditing(null); if (next) onChange(next) }} />
               ) : (
-                <FieldRow key={f.key} field={f} onEdit={() => setEditing(f.key)} onOpen={onOpen} />
+                <FieldRow key={f.key} oid={view.id} field={f}
+                  onEdit={() => setEditing(f.key)} onOpen={onOpen} onChange={onChange} />
               ))}
               {!fields.length ? <p className="onto-fields__empty">No field matches.</p> : null}
             </div>
@@ -661,6 +857,7 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
             <ul className="onto-links">
               {links.map((l) => {
                 const other = l.from_thing === thing.name ? l.to_thing : l.from_thing
+                const proved = l.data_proved || l.check === 'verified'
                 return (
                   <li key={l.key}>
                     <Link2 size={16} aria-hidden="true" />
@@ -669,6 +866,7 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
                       <p>{l.triples != null
                         ? <span>{formatCount(l.triples)} times in the data{l.relation ? <> · <code>{l.relation}</code></> : null}</span>
                         : <><code>{l.from}</code> = <code>{l.to}</code></>}
+                        {proved ? <span className="onto-pill onto-pill--ok">data-proved</span> : null}
                         {l.match != null ? <span className="onto-pill onto-pill--ok">{matchLabel(l.match)}</span> : null}
                         {l.declared ? <span className="onto-pill">from {l.declared}</span> : null}
                       </p>
@@ -687,11 +885,56 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
           </div>
 
           <div className="tcard">
+            <div className="tcard__head">
+              <h3>Process uses / produces <span className="tcard__count">{processEdges.length}</span></h3>
+            </div>
+            {processEdges.length ? (
+              <ul className="onto-links">
+                {processEdges.map((e, i) => (
+                  <li key={`${e.activity_id}-${e.predicate}-${i}`}>
+                    <Link2 size={16} aria-hidden="true" />
+                    <div>
+                      <strong className="onto-links__title">{e.predicate}</strong>
+                      <p>
+                        {e.activity_name || e.stage || e.activity_id}
+                        {e.stage && e.activity_name !== e.stage
+                          ? <span className="onto-pill">{e.stage}</span> : null}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="term__desc muted">No Process edge yet — pick an industry foundation on Connect and rebuild.</p>
+            )}
+          </div>
+
+          <div className="tcard">
             <div className="tcard__head"><h3>SQL Attributes <span className="tcard__count">{calcs.length}</span></h3></div>
             {calcs.length ? (
               <div className="onto-calcs">
                 {calcs.map((c) => (
-                  <div key={c.name}><strong>{c.name}</strong><code>{c.expression}</code>{c.description ? <p>{c.description}</p> : null}</div>
+                  <div key={c.key || c.name}>
+                    <strong>{c.name}</strong>
+                    {c.status ? (
+                      <span className={cx('onto-pill', c.status === 'certified' && 'onto-pill--ok')}>
+                        {c.status}
+                      </span>
+                    ) : null}
+                    <code>{c.expression}</code>
+                    {c.description ? <p>{c.description}</p> : null}
+                    {c.key && c.source === 'term' && c.status !== 'certified' ? (
+                      <div className="onto-row">
+                        <Button size="sm" variant="ghost" onClick={async () => {
+                          try {
+                            onChange(await api.ontoCertifySqlAttr(view.id, c.key!))
+                          } catch (e) {
+                            toast.push({ title: 'Certify failed', message: describeError(e).message, tone: 'error' })
+                          }
+                        }}>Certify</Button>
+                      </div>
+                    ) : null}
+                  </div>
                 ))}
               </div>
             ) : <p className="term__desc muted">SQL Attribute Does Not Exist</p>}
@@ -701,11 +944,23 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
       {sqlOpen ? (
         <div className="sql-modal" role="presentation" onMouseDown={() => setSqlOpen(false)}>
           <form className="sql-modal__card" role="dialog" aria-label="Create New SQL Attribute" onMouseDown={(event) => event.stopPropagation()}
-            onSubmit={(event) => {
+            onSubmit={async (event) => {
               event.preventDefault()
               if (!sqlName.trim() || !sqlText.trim()) return
-              setMadeSql((rows) => [...rows, { name: sqlName.trim(), description: sqlDesc.trim(), expression: sqlText.trim() }])
-              setSqlName(''); setSqlDesc(''); setSqlText(''); setSqlOpen(false)
+              setSqlBusy(true)
+              try {
+                onChange(await api.ontoSaveSqlAttr(view.id, {
+                  thing: thing.key,
+                  name: sqlName.trim(),
+                  expression: sqlText.trim(),
+                  description: sqlDesc.trim(),
+                }))
+                setSqlName(''); setSqlDesc(''); setSqlText(''); setSqlOpen(false)
+              } catch (e) {
+                setSqlNote(describeError(e).message)
+              } finally {
+                setSqlBusy(false)
+              }
             }}>
             <header><h2>Create New SQL Attribute</h2><button type="button" aria-label="Close" onClick={() => setSqlOpen(false)}>×</button></header>
             <label>Attribute Name<input className="input" value={sqlName} onChange={(e) => setSqlName(e.target.value)} /></label>
@@ -713,8 +968,16 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
             <label>SQL<textarea className="input input--area sql-modal__sql" rows={6} placeholder="SELECT ..." value={sqlText} onChange={(e) => setSqlText(e.target.value)} /></label>
             {sqlNote ? <p className="muted">{sqlNote}</p> : null}
             <div className="onto-row">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setSqlNote(/^(select|with)\b/i.test(sqlText.trim()) ? 'Looks like a query.' : 'Start with SELECT or WITH.')}>Validate SQL</Button>
-              <Button type="submit" size="sm" variant="primary" disabled={!sqlName.trim() || !sqlText.trim()}>Create</Button>
+              <Button type="button" size="sm" variant="ghost" loading={sqlBusy} onClick={async () => {
+                try {
+                  const r = await api.ontoValidateSqlAttr(view.id, sqlText.trim(), thing.key)
+                  setSqlNote(r.reason || (r.ok ? 'OK' : 'Invalid'))
+                } catch (e) {
+                  setSqlNote(describeError(e).message)
+                }
+              }}>Validate SQL</Button>
+              <Button type="submit" size="sm" variant="primary" loading={sqlBusy}
+                disabled={!sqlName.trim() || !sqlText.trim()}>Create</Button>
             </div>
           </form>
         </div>
@@ -723,19 +986,14 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
   )
 }
 
-function FilterMenu({ id, open, setOpen, label, options, selected, onChange, searchable = false }: {
-  id: string
-  open: string | null
-  setOpen: (id: string | null) => void
+function FilterSection({ label, options, selected, onChange, searchable = false }: {
   label: string
   options: string[]
   selected: Set<string>
   onChange: (next: Set<string>) => void
   searchable?: boolean
 }) {
-  const box = useRef<HTMLDivElement>(null)
   const [q, setQ] = useState('')
-  const showing = open === id
   const all = options.length > 0 && options.every((option) => selected.has(option))
   const shown = options.filter((option) => option.toLowerCase().includes(q.trim().toLowerCase()))
   const toggle = (option: string) => {
@@ -744,46 +1002,55 @@ function FilterMenu({ id, open, setOpen, label, options, selected, onChange, sea
     else next.add(option)
     onChange(next)
   }
-  useEffect(() => {
-    if (!showing) return
-    const close = (event: MouseEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(null)
-    }
-    document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
-  }, [showing, setOpen])
-  const summary = all ? 'All' : selected.size ? `Selected (${selected.size})` : 'None'
   return (
-    <div className={cx('filter-menu', !all && 'is-narrow')} ref={box}>
-      <span>{label}</span>
-      <button type="button" aria-expanded={showing} onClick={() => setOpen(showing ? null : id)}>
-        {summary}
-      </button>
-      {showing ? (
-        <div className="filter-menu__pop">
-          <header>
-            <span>Filter by</span>
-            <button type="button" onClick={() => onChange(all ? new Set() : new Set(options))}>{all ? 'Deselect all' : 'Select all'}</button>
-          </header>
-          {searchable ? <input className="input" placeholder={`Search ${label.toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} /> : null}
-          {shown.map((option) => (
-            <label key={option}>
-              <input type="checkbox" checked={selected.has(option)} onChange={() => toggle(option)} />
-              {option}
-            </label>
-          ))}
-          {!shown.length ? <p>No tags exist yet</p> : null}
-        </div>
+    <section className={cx('filter-section', !all && 'is-narrow')}>
+      <header className="filter-section__head">
+        <strong>{label}</strong>
+        <button type="button" onClick={() => onChange(all ? new Set() : new Set(options))}>
+          {all ? 'Deselect all' : 'Select all'}
+        </button>
+      </header>
+      {searchable ? (
+        <input className="input input--sm filter-section__search"
+          placeholder={`Search ${label.toLowerCase()}…`}
+          value={q} onChange={(e) => setQ(e.target.value)} />
       ) : null}
-    </div>
+      <div className="filter-section__list">
+        {shown.map((option) => (
+          <label key={option}>
+            <input type="checkbox" checked={selected.has(option)} onChange={() => toggle(option)} />
+            {option}
+          </label>
+        ))}
+        {!shown.length ? <p className="filter-section__empty">No options</p> : null}
+      </div>
+    </section>
   )
 }
 
-function FieldRow({ field, onEdit, onOpen }: { field: OntoField; onEdit: () => void; onOpen: (thing: string) => void }) {
+function FieldRow({ oid, field, onEdit, onOpen, onChange }: {
+  oid: string
+  field: OntoField
+  onEdit: () => void
+  onOpen: (thing: string) => void
+  onChange: (next?: View) => void
+}) {
+  const toast = useToast()
+  const [certBusy, setCertBusy] = useState(false)
   const check = CHECK[field.check]
   const Icon = CHECK_ICON[field.check]
+  const toggleCertify = async () => {
+    setCertBusy(true)
+    try {
+      onChange(await api.ontoCertifyField(oid, field.key, !field.certified))
+    } catch (e) {
+      toast.push({ title: 'Certify failed', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setCertBusy(false)
+    }
+  }
   return (
-    <div className={cx('onto-field', `is-${field.check}`)}>
+    <div className={cx('onto-field', `is-${field.check}`, field.certified && 'is-certified')}>
       <div className="onto-field__name">
         <span>{field.role === 'identifier' ? <KeyRound size={13} aria-label="Key" /> : null} {field.label}</span>
         <code>{field.column}</code>
@@ -804,16 +1071,28 @@ function FieldRow({ field, onEdit, onOpen }: { field: OntoField; onEdit: () => v
       <div className="onto-field__type">
         <span className="onto-pill">{field.role_label}</span>
         {field.unit ? <span className="onto-pill onto-pill--unit">{field.unit}</span> : null}
+        {field.certified ? <span className="onto-pill onto-pill--ok">Certified</span> : null}
       </div>
       <div className="onto-field__check" title={check.hint}>
         <span className={`onto-check onto-check--${field.check}`}><Icon size={14} aria-hidden="true" /> {check.label}</span>
         {field.proof ? <span className="onto-field__proof">{field.proof}</span> : null}
         <span className="onto-field__by">Set by {SET_BY[field.by]}</span>
+        {field.certified ? (
+          <span className="onto-field__review is-approved">
+            Certified{field.certified_by ? ` by ${field.certified_by}` : ''}
+          </span>
+        ) : null}
         {field.review === 'approved' ? <span className="onto-field__review is-approved">Approved by a person</span> : null}
         {field.review === 'rejected' ? <span className="onto-field__review is-rejected">Rejected by a person: not used in answers</span> : null}
         {field.review === 'needs_you' ? <span className="onto-field__review is-open">Waiting for a person</span> : null}
       </div>
       <div className="onto-field__edit">
+        <button type="button" className="onto-field__cert" disabled={certBusy}
+          onClick={toggleCertify}
+          aria-label={field.certified ? `Uncertify ${field.label}` : `Certify ${field.label}`}
+          title={field.certified ? 'Uncertify this attribute' : 'Certify this attribute'}>
+          {field.certified ? 'Uncertify' : 'Certify'}
+        </button>
         <button type="button" onClick={onEdit} aria-label={`Edit ${field.label}`}><Pencil size={14} /></button>
       </div>
     </div>
@@ -871,540 +1150,3 @@ function FieldEditor({ oid, field, roles, onDone }: {
   )
 }
 
-/* ---------------------------------------------------------------------- ask */
-/* Ontology-only Ask: terms, tables, links, business rules (+ catalogue SQL). */
-
-type Cell = string | number | boolean | null
-type AskRecord = { set: string; key: string; thing: string; label: string }
-type AskFact = { text: string; source: string; citation: string }
-type AskMetric = { name: string; title: string; owner?: string | null }
-type AskMsg = {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  sql?: string
-  columns?: string[]
-  rows?: Cell[][]
-  truncated?: boolean
-  stamp: number
-  kind?: 'answer' | 'results' | 'cards' | 'error'
-  records?: AskRecord[]
-  metric?: AskMetric | null
-  facts?: AskFact[]
-  layers?: Array<{ layer: string; what: string }>
-}
-
-function fmtCell(v: Cell): string {
-  if (v === null) return ''
-  if (typeof v === 'number') {
-    return Number.isInteger(v) ? formatCount(v) : v.toLocaleString('en-US', { maximumFractionDigits: 2 })
-  }
-  return String(v)
-}
-
-function clock(ms: number) {
-  return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
-}
-
-function askProse(r: OntoAsk): string {
-  const base = (r.explanation || '').trim()
-  if (base) return /[.!?]$/.test(base) || base.includes('\n') ? base : `${base}.`
-  if (r.metric?.title) return `${r.metric.title} answers this from the certified semantic layer.`
-  if (r.answerable && r.things.length) {
-    return `This answer uses ${r.things.join(', ')} from the published ontology.`
-  }
-  return (r.note || '').trim() || 'Not enough proven facts in this ontology to answer that yet.'
-}
-
-type AskConv = {
-  id: string
-  title: string
-  createdAt: number
-  updatedAt: number
-  messages: AskMsg[]
-}
-
-type AskStore = {
-  activeId: string | null
-  conversations: AskConv[]
-}
-
-function userKey() {
-  return (readSession()?.email || 'anonymous').trim().toLowerCase()
-}
-
-function storeKey(oid: string) {
-  return `onto-ask-store:${userKey()}:${oid}`
-}
-
-function emptyStore(): AskStore {
-  return { activeId: null, conversations: [] }
-}
-
-function loadStore(oid: string): AskStore {
-  try {
-    const raw = localStorage.getItem(storeKey(oid))
-    if (raw) {
-      const parsed = JSON.parse(raw) as AskStore
-      if (parsed && Array.isArray(parsed.conversations)) {
-        return {
-          activeId: parsed.activeId ?? parsed.conversations[0]?.id ?? null,
-          conversations: parsed.conversations.slice(0, 40),
-        }
-      }
-    }
-    // Migrate older single-thread key (not user-scoped) into this user's first chat once.
-    const legacy = localStorage.getItem(`onto-ask-chat:${oid}`)
-    if (legacy) {
-      const msgs = JSON.parse(legacy) as AskMsg[]
-      if (Array.isArray(msgs) && msgs.length) {
-        const id = `c-${Date.now()}`
-        const title = msgs.find((m) => m.role === 'user')?.content.slice(0, 48) || 'Previous chat'
-        const migrated: AskStore = {
-          activeId: id,
-          conversations: [{ id, title, createdAt: msgs[0]?.stamp || Date.now(), updatedAt: Date.now(), messages: msgs.slice(-200) }],
-        }
-        localStorage.setItem(storeKey(oid), JSON.stringify(migrated))
-        return migrated
-      }
-    }
-  } catch { /* ignore */ }
-  return emptyStore()
-}
-
-function saveStore(oid: string, store: AskStore) {
-  try {
-    localStorage.setItem(storeKey(oid), JSON.stringify({
-      activeId: store.activeId,
-      conversations: store.conversations.slice(0, 40).map((c) => ({
-        ...c, messages: c.messages.slice(-200),
-      })),
-    }))
-  } catch { /* quota */ }
-}
-
-function titleFrom(msgs: AskMsg[]) {
-  const q = msgs.find((m) => m.role === 'user')?.content.trim() || 'New chat'
-  return q.length > 42 ? `${q.slice(0, 42)}…` : q
-}
-
-function downloadCsv(columns: string[], rows: Cell[][], name: string) {
-  const esc = (v: Cell) => {
-    const s = v == null ? '' : String(v)
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-  }
-  const body = [columns.join(','), ...rows.map((row) => row.map(esc).join(','))].join('\n')
-  const blob = new Blob([body], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-function AskPanel({ view }: { view: View }) {
-  const [draft, setDraft] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [panel, setPanel] = useState<'chat' | 'rules'>('chat')
-  const [store, setStore] = useState<AskStore>(() => loadStore(view.id))
-  const end = useRef<HTMLDivElement>(null)
-  const skipScroll = useRef(true)
-  const sugg = useSuggestions(view.id, 'ask', view.version)
-  const active = store.conversations.find((c) => c.id === store.activeId) ?? null
-  const msgs = active?.messages ?? []
-
-  useEffect(() => {
-    setStore(loadStore(view.id))
-    setPanel('chat')
-    skipScroll.current = true
-  }, [view.id])
-
-  useEffect(() => { saveStore(view.id, store) }, [view.id, store])
-
-  useEffect(() => {
-    if (skipScroll.current) { skipScroll.current = false; return }
-    end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [msgs, busy, panel])
-
-  const patchActive = (updater: (msgs: AskMsg[]) => AskMsg[]) => {
-    setStore((prev) => {
-      let conversations = [...prev.conversations]
-      let activeId = prev.activeId
-      if (!activeId || !conversations.some((c) => c.id === activeId)) {
-        const id = `c-${Date.now()}`
-        conversations = [{ id, title: 'New chat', createdAt: Date.now(), updatedAt: Date.now(), messages: [] }, ...conversations]
-        activeId = id
-      }
-      conversations = conversations.map((c) => {
-        if (c.id !== activeId) return c
-        const messages = updater(c.messages)
-        return { ...c, messages, title: titleFrom(messages), updatedAt: Date.now() }
-      })
-      return { activeId, conversations }
-    })
-  }
-
-  const newChat = () => {
-    const id = `c-${Date.now()}`
-    setPanel('chat')
-    setStore((prev) => ({
-      activeId: id,
-      conversations: [{ id, title: 'New chat', createdAt: Date.now(), updatedAt: Date.now(), messages: [] }, ...prev.conversations],
-    }))
-    skipScroll.current = true
-  }
-
-  const openChat = (id: string) => {
-    setPanel('chat')
-    setStore((prev) => ({ ...prev, activeId: id }))
-    skipScroll.current = true
-  }
-
-  const removeChat = (id: string) => {
-    setStore((prev) => {
-      const conversations = prev.conversations.filter((c) => c.id !== id)
-      const activeId = prev.activeId === id ? (conversations[0]?.id ?? null) : prev.activeId
-      return { activeId, conversations }
-    })
-  }
-
-  const send = async (raw: string) => {
-    const q = raw.trim()
-    if (!q || busy) return
-    const now = Date.now()
-    setDraft('')
-    setBusy(true)
-    setPanel('chat')
-    patchActive((prev) => [...prev, { id: `u-${now}`, role: 'user', content: q, stamp: now }])
-    try {
-      const r = await api.ontoAsk(view.id, q)
-      const prose = askProse(r)
-      const stamp = Date.now()
-      const mode = r.mode ?? (r.sql || r.columns.length ? 'query' : 'explain')
-      const showSql = mode === 'query' && Boolean(r.sql)
-      const showTable = mode === 'query' && r.answerable && r.columns.length > 0
-      const next: AskMsg[] = [{
-        id: `a-${stamp}`, role: 'assistant', kind: 'answer', stamp,
-        content: prose, sql: showSql ? (r.sql || undefined) : undefined,
-      }]
-      if (showTable) {
-        next.push({
-          id: `r-${stamp}`, role: 'assistant', kind: 'results', stamp: stamp + 1,
-          content: '', columns: r.columns, rows: r.rows, truncated: r.truncated,
-        })
-      } else if (!r.answerable && r.note && !prose.includes(r.note)) {
-        next[0] = { ...next[0], content: `${prose}\n\n${r.note}` }
-      }
-      patchActive((prev) => [...prev, ...next])
-    } catch (e) {
-      patchActive((prev) => [...prev, {
-        id: `e-${Date.now()}`, role: 'assistant', kind: 'error', stamp: Date.now(),
-        content: describeError(e).message,
-      }])
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const starters = [
-    ...sugg.items.slice(0, 2).map((item) => item.text),
-    'What business rules do we have?',
-    'Tell me about Customer Order',
-    'How many customers are there?',
-  ].filter((t, i, all) => all.indexOf(t) === i).slice(0, 6)
-
-  const chats = [...store.conversations].sort((a, b) => b.updatedAt - a.updatedAt)
-  const who = readSession()?.email || 'this browser'
-
-  return (
-    <div className="onto-chat onto-chat--split">
-      <aside className="onto-chat__side" aria-label="Chats">
-        <button type="button" className="onto-chat__new" onClick={newChat}>
-          <Plus size={14} aria-hidden="true" /> New chat
-        </button>
-        <p className="onto-chat__side-label">Saved for {who}</p>
-        <ul className="onto-chat__convos">
-          {chats.map((c) => (
-            <li key={c.id}>
-              <button type="button" className={cx('onto-chat__convo', c.id === store.activeId && panel === 'chat' && 'is-on')}
-                onClick={() => openChat(c.id)} title={c.title}>
-                <span>{c.title}</span>
-                <em>{clock(c.updatedAt)}</em>
-              </button>
-              <button type="button" className="onto-chat__convo-del" aria-label={`Delete ${c.title}`}
-                onClick={() => removeChat(c.id)}><Trash2 size={12} /></button>
-            </li>
-          ))}
-          {!chats.length ? <li className="onto-chat__side-empty">No chats yet</li> : null}
-        </ul>
-        <button type="button" className={cx('onto-chat__rules-btn', panel === 'rules' && 'is-on')}
-          onClick={() => setPanel((p) => p === 'rules' ? 'chat' : 'rules')}>
-          <ShieldCheck size={14} aria-hidden="true" /> Business rules
-        </button>
-      </aside>
-
-      {panel === 'rules' ? (
-        <div className="onto-chat__rules">
-          <RulesPanel oid={view.id} />
-        </div>
-      ) : (
-        <div className="onto-chat__main">
-          <div className="onto-chat__thread" aria-live="polite">
-            {!msgs.length && !busy ? (
-              <div className="onto-chat__empty">
-                <MessageSquarePlus size={28} aria-hidden="true" />
-                <h3>Ask this ontology</h3>
-                <p>
-                  Answers use only <strong>{view.name}</strong> — terms, tables, links, and
-                  business rules. For graph, semantic, and context together, open Chat in the sidebar.
-                </p>
-                {!view.ai.configured ? (
-                  <p className="onto-chat__warn">No AI model is configured: explanations and rules still work; SQL answers need a model.</p>
-                ) : null}
-                <div className="onto-chat__starters">
-                  {starters.map((text) => (
-                    <button key={text} type="button" disabled={busy} onClick={() => void send(text)}>{text}</button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-            {msgs.map((m) => (
-              <AskBubble key={m.id} msg={m} />
-            ))}
-            {busy ? (
-              <div className="onto-chat__bubble is-assistant is-thinking">
-                <span className="onto-chat__dots" aria-hidden="true"><i /><i /><i /></span>
-                <span>Reading the ontology…</span>
-              </div>
-            ) : null}
-            <div ref={end} />
-          </div>
-          <form className="onto-chat__composer" onSubmit={(e) => { e.preventDefault(); void send(draft) }}>
-            <input
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="Ask a Question…"
-              aria-label="Ask a question"
-              disabled={busy}
-            />
-            <button type="submit" aria-label="Send" disabled={busy || !draft.trim()}>
-              <Send size={16} aria-hidden="true" />
-            </button>
-          </form>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function AskCards({ msg }: { msg: AskMsg }) {
-  return (
-    <div className="onto-chat__bubble is-assistant is-wide">
-      <div className="onto-chat__cards">
-        {msg.metric ? (
-          <div className="onto-chat__card onto-chat__card--metric">
-            <header><ShieldCheck size={14} aria-hidden="true" /> Certified metric</header>
-            <strong>{msg.metric.title || msg.metric.name}</strong>
-            {msg.metric.owner ? <span>Owner {msg.metric.owner}</span> : null}
-          </div>
-        ) : null}
-        {msg.records?.length ? (
-          <div className="onto-chat__card onto-chat__card--records">
-            <header><Waypoints size={14} aria-hidden="true" /> Matched records</header>
-            <ul>
-              {msg.records.map((r) => (
-                <li key={`${r.set}|${r.key}`}>
-                  <b>{r.label}</b>
-                  <small>{r.thing}</small>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-        {msg.facts?.length ? (
-          <div className="onto-chat__card onto-chat__card--facts">
-            <header>Proven facts</header>
-            <ul>
-              {msg.facts.slice(0, 6).map((f, i) => (
-                <li key={`${f.citation}-${i}`}>
-                  <span>{f.text}</span>
-                  {f.source ? <small>{f.source}</small> : null}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-      </div>
-      <time>{clock(msg.stamp)}</time>
-    </div>
-  )
-}
-
-function AskBubble({ msg }: { msg: AskMsg }) {
-  const [page, setPage] = useState(0)
-  const pageSize = 8
-  const isUser = msg.role === 'user'
-  const rows = msg.rows ?? []
-  const columns = msg.columns ?? []
-  const pages = Math.max(1, Math.ceil(rows.length / pageSize))
-  const slice = rows.slice(page * pageSize, page * pageSize + pageSize)
-  const single = rows.length === 1 && columns.length === 1
-
-  if (msg.kind === 'cards') return <AskCards msg={msg} />
-
-  if (msg.kind === 'results') {
-    return (
-      <div className="onto-chat__bubble is-assistant is-wide">
-        <div className="onto-chat__results">
-          <header>
-            <span>Query results</span>
-            {columns.length ? (
-              <button type="button" onClick={() => downloadCsv(columns, rows, `ontology-ask-${msg.stamp}.csv`)}>
-                <Download size={13} aria-hidden="true" /> CSV
-              </button>
-            ) : null}
-          </header>
-          {single ? (
-            <p className="onto-chat__single"><em>{columns[0]}:</em> <strong>{fmtCell(rows[0][0])}</strong></p>
-          ) : columns.length ? (
-            <>
-              <div className="onto-chat__table-wrap">
-                <table>
-                  <thead><tr>{columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
-                  <tbody>
-                    {slice.map((row, i) => (
-                      <tr key={i}>{row.map((v, j) => <td key={j} className={typeof v === 'number' ? 'num' : ''}>{fmtCell(v)}</td>)}</tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <footer>
-                <button type="button" disabled={page <= 0} onClick={() => setPage((p) => p - 1)} aria-label="Previous page">‹</button>
-                <span>{page + 1}</span>
-                <button type="button" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)} aria-label="Next page">›</button>
-                <em>{page * pageSize + 1}–{Math.min(rows.length, page * pageSize + pageSize)} out of {rows.length}{msg.truncated ? '+' : ''}</em>
-              </footer>
-            </>
-          ) : <p className="muted">No rows.</p>}
-        </div>
-        <time>{clock(msg.stamp)}</time>
-      </div>
-    )
-  }
-
-  const wide = Boolean(
-    !isUser && (msg.sql || msg.metric || (msg.records?.length ?? 0) > 0 || (msg.facts?.length ?? 0) > 0),
-  )
-
-  return (
-    <div className={cx('onto-chat__bubble', isUser ? 'is-user' : 'is-assistant', wide && 'is-wide', msg.kind === 'error' && 'is-error')}>
-      {msg.content ? <p className="onto-chat__prose">{msg.content}</p> : null}
-
-      {msg.metric ? (
-        <div className="onto-chat__card onto-chat__card--metric">
-          <header><ShieldCheck size={14} aria-hidden="true" /> Certified metric</header>
-          <strong>{msg.metric.title || msg.metric.name}</strong>
-          {msg.metric.owner ? <span>Owner {msg.metric.owner}</span> : null}
-        </div>
-      ) : null}
-
-      {msg.records?.length ? (
-        <div className="onto-chat__card onto-chat__card--records">
-          <header><Waypoints size={14} aria-hidden="true" /> Matched records</header>
-          <ul>
-            {msg.records.map((r) => (
-              <li key={`${r.set}|${r.key}`}>
-                <b>{r.label}</b>
-                <small>{r.thing}</small>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {msg.facts?.length ? (
-        <div className="onto-chat__card onto-chat__card--facts">
-          <header>Proven facts</header>
-          <ul>
-            {msg.facts.slice(0, 5).map((f, i) => (
-              <li key={`${f.citation}-${i}`}>
-                <span>{f.text}</span>
-                {f.source ? <small>{f.source}</small> : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {msg.layers?.length ? (
-        <p className="onto-chat__layers">
-          {msg.layers.map((l) => l.layer).filter((v, i, a) => a.indexOf(v) === i).join(' · ')}
-        </p>
-      ) : null}
-
-      {msg.sql ? (
-        <div className="onto-chat__sql">
-          <header>
-            <span>SQL</span>
-            <button type="button" aria-label="Copy SQL" onClick={() => void navigator.clipboard.writeText(msg.sql!)}>
-              <Copy size={12} aria-hidden="true" /> Copy
-            </button>
-          </header>
-          <pre><code>{msg.sql}</code></pre>
-        </div>
-      ) : null}
-      <time>{clock(msg.stamp)}</time>
-    </div>
-  )
-}
-
-/* ------------------------------------------------------------------- use it */
-function UseIt({ view }: { view: View }) {
-  const use = useAsync((signal) => api.ontoUse(view.id, signal), [view.id, view.version])
-  if (!use.data) return <p className="muted">Loading…</p>
-  const u = use.data
-  const files: Array<{ href: string; label: string; hint: string; icon: typeof FileJson; download?: boolean; name?: string }> = [
-    { href: u.files.json, label: 'JSON', hint: 'Things, fields, and links as tables', icon: FileJson },
-    { href: u.files.model, label: 'Strata Model', hint: 'Open JSON for any copy of the data', icon: FileJson, download: true, name: `${view.id}.strata-model.json` },
-    { href: u.files.ossie, label: 'Apache Ossie', hint: 'Semantic-layer interchange', icon: FileJson, download: true, name: `${view.id}.ossie.yaml` },
-    { href: u.files.owl, label: 'OWL / Turtle', hint: 'Standard ontology format', icon: Share2 },
-    { href: u.files.shacl, label: 'SHACL', hint: 'Data quality rules', icon: CircleCheck },
-    { href: u.files.git_zip, label: 'Git folder', hint: 'Ontology as code (.zip)', icon: GitBranch, download: true, name: `${view.id}-ontology.zip` },
-  ]
-  return (
-    <div className="onto-use onto-use--clean">
-      <header className="onto-use__intro">
-        <h2>Use it</h2>
-        <p>Export this ontology or wire it into your own system. Everything here is from <strong>{view.name}</strong> only.</p>
-      </header>
-      <section className="onto-use__card onto-use__card--files" aria-label="Files">
-        <div className="onto-use__card-head">
-          <span className="onto-use__icon"><FileJson size={18} aria-hidden="true" /></span>
-          <div>
-            <h3>Files</h3>
-            <p>Download standard formats for tools and Git.</p>
-          </div>
-        </div>
-        <ul className="onto-use__files">
-          {files.map((f) => {
-            const Icon = f.icon
-            return (
-              <li key={f.label}>
-                {f.download ? (
-                  <DownloadLink href={f.href} fallback={f.name || f.label}><Icon size={15} aria-hidden="true" /> {f.label}</DownloadLink>
-                ) : (
-                  <a href={f.href} target="_blank" rel="noreferrer"><Icon size={15} aria-hidden="true" /> {f.label}</a>
-                )}
-                <span>{f.hint}</span>
-              </li>
-            )
-          })}
-        </ul>
-      </section>
-      <div className="onto-use__wide">
-        <UseElsewhere layer="ontology" oid={view.id} open />
-      </div>
-    </div>
-  )
-}

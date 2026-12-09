@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
+import { cx } from '../../utils/cx'
 import { Database, FileText, Plus, Sparkles, X } from 'lucide-react'
 import { api, describeError } from '../../api/client'
-import type { EoJob, KnowledgeRepository, OntoAi } from '../../api/types'
+import type { EoJob, IndustryProcessActivity, KnowledgeRepository, OntoAi } from '../../api/types'
 import { Badge } from '../../components/Badge'
 import { Button } from '../../components/Button'
 import { Callout } from '../../components/Callout'
@@ -10,10 +11,17 @@ import { TextInput } from '../../components/Field'
 import { useSource } from '../../context/SourceContext'
 import { JobLog } from './shared'
 
+const TEMPLATES = [
+  { id: '', title: 'None', blurb: 'Build from this data alone. Domain and Process stay empty.' },
+  { id: 'cpg', title: 'CPG / FMCG', blurb: 'From consumer insight to loyalty. Eight stages.' },
+  { id: 'pharma', title: 'Pharma / Life Sciences', blurb: 'From discovery to post-market. Nine stages.' },
+  { id: 'retail', title: 'Retail', blurb: 'From customer understanding to loyalty. Eight stages.' },
+]
+
 /**
  * Screen 1: connect. Pick data that is already connected or point at a new
  * file / folder / database, optionally add the metadata the client already
- * has (Power BI model, dbt file, data dictionary), and build.
+ * has (Power BI model, dbt file, data dictionary), pick domain + process, and build.
  */
 export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid: string) => void }) {
   const { sources, refresh } = useSource()
@@ -21,12 +29,37 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
   const [domain, setDomain] = useState('')
   const [repository, setRepository] = useState('')
   const [glossary, setGlossary] = useState('')
+  const [processNotes, setProcessNotes] = useState('')
+  const [processPaths, setProcessPaths] = useState<string[]>([])
+  const [processDraft, setProcessDraft] = useState('')
+  const [queryHistory, setQueryHistory] = useState('')
+  const [queryHistoryPaths, setQueryHistoryPaths] = useState<string[]>([])
+  const [queryHistoryDraft, setQueryHistoryDraft] = useState('')
+  const [activities, setActivities] = useState<IndustryProcessActivity[]>([])
+  const [seedSnapshot, setSeedSnapshot] = useState('')
   const [repos, setRepos] = useState<KnowledgeRepository[]>([])
   useEffect(() => {
     let on = true
     api.knowledgeRepositories().then((r) => { if (on) setRepos(r.repositories) }).catch(() => {})
     return () => { on = false }
   }, [])
+  useEffect(() => {
+    let on = true
+    if (!repository) {
+      setActivities([])
+      setSeedSnapshot('')
+      return () => { on = false }
+    }
+    api.industryProcessPreview(repository)
+      .then((r) => {
+        if (!on) return
+        const acts = r.activities || []
+        setActivities(acts)
+        setSeedSnapshot(JSON.stringify(acts.map((a) => ({ id: a.id, name: a.name, order: a.order }))))
+      })
+      .catch(() => { if (on) { setActivities([]); setSeedSnapshot('') } })
+    return () => { on = false }
+  }, [repository])
   const [picked, setPicked] = useState<string[]>([])
   const [paths, setPaths] = useState<Array<{ path: string; name?: string; shown: string }>>([])
   const [pathDraft, setPathDraft] = useState('')
@@ -58,15 +91,48 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
     if (p && !metadata.includes(p)) setMetadata([...metadata, p])
     setMetaDraft('')
   }
+  const addProcessPath = () => {
+    const p = processDraft.trim().replace(/^"|"$/g, '')
+    if (p && !processPaths.includes(p)) setProcessPaths([...processPaths, p])
+    setProcessDraft('')
+  }
+  const addQueryHistoryPath = () => {
+    const p = queryHistoryDraft.trim().replace(/^"|"$/g, '')
+    if (p && !queryHistoryPaths.includes(p)) setQueryHistoryPaths([...queryHistoryPaths, p])
+    setQueryHistoryDraft('')
+  }
+  const renameActivity = (id: string, next: string) => {
+    setActivities((now) => now.map((a) => (a.id === id ? { ...a, name: next } : a)))
+  }
+  const moveActivity = (index: number, dir: -1 | 1) => {
+    setActivities((now) => {
+      const next = [...now]
+      const j = index + dir
+      if (j < 0 || j >= next.length) return now
+      ;[next[index], next[j]] = [next[j], next[index]]
+      return next.map((a, i) => ({ ...a, order: i + 1 }))
+    })
+  }
+  const processEdited = seedSnapshot !== '' &&
+    JSON.stringify(activities.map((a) => ({ id: a.id, name: a.name, order: a.order }))) !== seedSnapshot
   const nothing = !picked.length && !paths.length && !metadata.length
   const build = async () => {
     setError(null)
     setStarting(true)
     try {
+      const editedLines = processEdited
+        ? activities.map((a, i) => `${i + 1}. ${a.name}${a.definition ? `: ${a.definition}` : ''}`).join('\n')
+        : ''
+      const customerProcess = [editedLines, processNotes.trim()].filter(Boolean).join('\n\n') || undefined
       const out = await api.ontoBuild({
         name: name.trim() || 'My ontology', sources: picked,
         paths: paths.map(({ path, name: source }) => ({ path, name: source })),
-        metadata, domain: domain.trim(), mode: 'data', repository: repository || undefined, customer_glossary: glossary.trim() || undefined,
+        metadata, domain: domain.trim(), mode: 'data', repository: repository || undefined,
+        customer_glossary: glossary.trim() || undefined,
+        customer_process: customerProcess,
+        process_paths: processPaths.length ? processPaths : undefined,
+        query_history: queryHistory.trim() || undefined,
+        query_history_paths: queryHistoryPaths.length ? queryHistoryPaths : undefined,
       })
       setJobId(out.job_id)
     } catch (e) {
@@ -88,7 +154,7 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
   if (jobId) {
     return (
       <Card title="Building your ontology"
-        subtitle="Profiling every column, finding the business things, proving the links, then writing plain meanings and checking each one against the data.">
+        subtitle="Profiling every column, finding the business things, proving the links, then writing plain meanings and checking each one against the data — then applying Domain and Process.">
         <JobLog jobId={jobId} onFinished={finished} />
       </Card>
     )
@@ -147,19 +213,77 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
             placeholder="e.g. hospital visits, factory IoT, retail orders"
             hint="A few words help the AI choose the right business names."
             onChange={(e) => setDomain(e.target.value)} />
-          <label className="field">
-            <span className="field__label">Start from an industry foundation (optional)</span>
-            <select className="input" value={repository} onChange={(e) => setRepository(e.target.value)}>
-              <option value="">None — build from the data alone</option>
-              {repos.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.domain} · {r.subdomain} ({r.concepts} concepts)
-                </option>
-              ))}
-            </select>
-            <span className="field__hint">A thing the foundation recognises gets the approved industry
-              definition, marked as standard knowledge rather than an AI guess.</span>
-          </label>
+          <div className="field">
+            <span className="field__label">Industry foundation</span>
+            <div className="onto-templates" role="listbox" aria-label="Industry foundation">
+              {TEMPLATES.map((t) => {
+                const live = repos.find((r) => r.name === t.id)
+                return (
+                  <button key={t.id || 'none'} type="button" role="option"
+                    aria-selected={repository === t.id}
+                    className={cx('onto-template', repository === t.id && 'is-on')}
+                    onClick={() => setRepository(t.id)}>
+                    <strong>{live ? `${live.domain} · ${live.subdomain}` : t.title}</strong>
+                    <span>{t.blurb}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <span className="field__hint">Domain and Process follow this value chain. None leaves both empty.
+              A term the chain already knows is marked as industry knowledge on the Data tab.</span>
+          </div>
+
+          {repository ? (
+            <div className="field onto-process">
+              <span className="field__label">Process for this industry</span>
+              <p className="field__hint" style={{ marginTop: 0 }}>
+                Data builds first. Then this process (industry seed + your notes/files) remaps meanings
+                so the ontology mimics how you actually work. Edit stage names or reorder before build.
+              </p>
+              {activities.length ? (
+                <ol className="onto-process__spine" aria-label="Industry process stages">
+                  {activities.map((a, i) => (
+                    <li key={a.id}>
+                      <div className="onto-process__row">
+                        <input className="input" value={a.name}
+                          aria-label={`Stage ${i + 1} name`}
+                          onChange={(e) => renameActivity(a.id, e.target.value)} />
+                        <div className="onto-process__move">
+                          <button type="button" aria-label="Move up" disabled={i === 0}
+                            onClick={() => moveActivity(i, -1)}>↑</button>
+                          <button type="button" aria-label="Move down"
+                            disabled={i === activities.length - 1}
+                            onClick={() => moveActivity(i, 1)}>↓</button>
+                        </div>
+                      </div>
+                      {a.definition ? <span className="onto-process__def">{a.definition}</span> : null}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="muted">Loading process stages…</p>
+              )}
+              <label className="field" style={{ marginTop: 12 }}>
+                <span className="field__label">Your process notes (optional)</span>
+                <textarea className="input input--area" rows={4} value={processNotes}
+                  placeholder={"One activity per line, e.g.\n1. Formula lock: R&D signs off before pilot.\nQC release | batch release | Batches need QA sign-off.\nLaunch readiness — Marketing confirms claims."}
+                  onChange={(e) => setProcessNotes(e.target.value)} />
+                <span className="field__hint">Your activities override industry stage wording and attach
+                  to matching Data things after build.</span>
+              </label>
+              <div className="onto-add" style={{ marginTop: 8 }}>
+                <TextInput label="Process file path (optional)" value={processDraft}
+                  placeholder="D:\sops\rd_process.md   or   D:\policies\quality.txt"
+                  onChange={(e) => setProcessDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') addProcessPath() }} />
+                <Button icon={<FileText size={15} />} onClick={addProcessPath}
+                  disabled={!processDraft.trim()}>Add file</Button>
+              </div>
+              <Chips items={processPaths} onRemove={(p) =>
+                setProcessPaths(processPaths.filter((x) => x !== p))} />
+            </div>
+          ) : null}
+
           <label className="field">
             <span className="field__label">Your business glossary (optional)</span>
             <textarea className="input input--area" rows={4} value={glossary}
@@ -168,6 +292,27 @@ export function Connect({ ai, onBuilt }: { ai: OntoAi | undefined; onBuilt: (oid
             <span className="field__hint">Your own definitions win over the industry standard, marked
               as &ldquo;Your documents&rdquo;. A person&rsquo;s later edit still wins over everything.</span>
           </label>
+
+          <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <span className="field__label">Query history (optional)</span>
+            <p className="field__hint" style={{ marginTop: 0 }}>
+              Pasted SQL logs or file paths. Strata mines them to propose joins (marked
+              data-proved when confirmed) and draft SQL measures under matching terms.
+            </p>
+            <textarea className="input input--area" rows={3} value={queryHistory}
+              placeholder={"SELECT ... FROM orders o JOIN customers c ON o.customer_id = c.id;\nSELECT SUM(amount) FROM sales;"}
+              onChange={(e) => setQueryHistory(e.target.value)} />
+            <div className="onto-add" style={{ marginTop: 8 }}>
+              <TextInput label="Query history file path" value={queryHistoryDraft}
+                placeholder="D:\logs\snowflake_history.sql   or   D:\exports\queries.json"
+                onChange={(e) => setQueryHistoryDraft(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') addQueryHistoryPath() }} />
+              <Button icon={<FileText size={15} />} onClick={addQueryHistoryPath}
+                disabled={!queryHistoryDraft.trim()}>Add file</Button>
+            </div>
+            <Chips items={queryHistoryPaths} onRemove={(p) =>
+              setQueryHistoryPaths(queryHistoryPaths.filter((x) => x !== p))} />
+          </div>
         </div>
         <AiLine ai={ai} />
         {error ? <Callout tone="danger" title="Could not build">{error}</Callout> : null}

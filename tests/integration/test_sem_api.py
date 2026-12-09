@@ -35,6 +35,8 @@ def client(tmp_path, monkeypatch):
             if j["status"] != "running":
                 break
             time.sleep(0.1)
+        from tests.integration._publish import publish_via_api
+        publish_via_api(c, j["result"]["ontology"])       # agents read what is published
         yield c, j["result"]["ontology"], app
 
 

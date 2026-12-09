@@ -1,0 +1,149 @@
+{
+  "domain": "CPG",
+  "function": "Innovate & Develop",
+  "subdomain": "Formulation Development",
+  "version": 1,
+  "source": "standard",
+  "description": "Reusable CPG personal-care R&D / Formulation process: the activities from a product concept through formulation, lab and stability trials, approval, pilot batch and launch, including the loops back to formulation when a trial or quality check fails. Platform-maintained; a team may extend or correct it.",
+  "activities": [
+    {
+      "id": "proc.brief",
+      "name": "Product Brief",
+      "synonyms": ["concept brief", "project brief", "innovation brief"],
+      "definition": "Capture the product concept, target consumer, claims to support and constraints (cost, regulatory, timing) that the formula must satisfy.",
+      "stage": "Concept",
+      "owner": "Marketing / R&D",
+      "inputs": [],
+      "outputs": [],
+      "relationships": [
+        {"predicate": "precedes", "target": "proc.formulate", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.formulate",
+      "name": "Formulation Development",
+      "synonyms": ["formulate", "develop formula", "bench formulation", "recipe development"],
+      "definition": "Design and iterate the formula: select ingredients and proportions to meet the brief, and record each version as a formula.",
+      "stage": "Formulation",
+      "owner": "R&D",
+      "inputs": ["cpg.ingredient", "cpg.raw_material"],
+      "outputs": ["cpg.formula", "cpg.formula_ingredient"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.brief", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "produces", "target": "cpg.formula", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "uses", "target": "cpg.ingredient", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "precedes", "target": "proc.bench_trial", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.bench_trial",
+      "name": "Bench Trial",
+      "synonyms": ["lab trial", "screening trial", "performance test"],
+      "definition": "Run bench and sensory trials on candidate formulas to screen performance, feel and early viability, recording each measured result.",
+      "stage": "Lab Trial",
+      "owner": "R&D",
+      "inputs": ["cpg.formula"],
+      "outputs": ["cpg.trial", "cpg.trial_result"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.formulate", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "evaluates", "target": "cpg.formula", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "produces", "target": "cpg.trial_result", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "branches_to", "target": "proc.formulate", "direction": "outgoing", "confidence": 0.6},
+        {"predicate": "precedes", "target": "proc.stability", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.stability",
+      "name": "Stability Testing",
+      "synonyms": ["stability trial", "ageing test", "shelf-life test"],
+      "definition": "Hold the formula under temperature and time conditions and measure it against specification to confirm shelf-life. A failed stability test sends the formula back to formulation.",
+      "stage": "Stability",
+      "owner": "R&D / Quality",
+      "inputs": ["cpg.formula", "cpg.specification"],
+      "outputs": ["cpg.trial", "cpg.trial_result"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.bench_trial", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "evaluates", "target": "cpg.formula", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "produces", "target": "cpg.trial_result", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "repeats_to", "target": "proc.formulate", "direction": "outgoing", "confidence": 0.5},
+        {"predicate": "precedes", "target": "proc.safety_efficacy", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.safety_efficacy",
+      "name": "Safety & Efficacy Testing",
+      "synonyms": ["clinical testing", "efficacy study", "safety assessment"],
+      "definition": "Confirm the formula is safe and that its claims hold, through panel, clinical or instrumental studies, producing the evidence a claim needs.",
+      "stage": "Validation",
+      "owner": "R&D / Regulatory",
+      "inputs": ["cpg.formula", "cpg.trial_result"],
+      "outputs": ["cpg.trial_result"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.stability", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "repeats_to", "target": "proc.formulate", "direction": "outgoing", "confidence": 0.4},
+        {"predicate": "precedes", "target": "proc.approval", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.approval",
+      "name": "Formula & Claim Approval",
+      "synonyms": ["stage-gate", "sign-off", "regulatory approval", "claims approval"],
+      "definition": "Review the evidence and approve the formula and its claims at a stage-gate, locking the formula version and releasing approved claims.",
+      "stage": "Approval",
+      "owner": "Regulatory / R&D leadership",
+      "inputs": ["cpg.formula", "cpg.specification"],
+      "outputs": ["cpg.claim"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.safety_efficacy", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "produces", "target": "cpg.claim", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "precedes", "target": "proc.pilot_batch", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.pilot_batch",
+      "name": "Pilot Batch & Scale-up",
+      "synonyms": ["scale-up", "pilot production", "first production batch"],
+      "definition": "Make the approved formula at pilot or plant scale against a production order, proving the process transfers from the lab, and record the batch.",
+      "stage": "Pilot Batch",
+      "owner": "Manufacturing / R&D",
+      "inputs": ["cpg.formula", "cpg.production_order"],
+      "outputs": ["cpg.batch"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.approval", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "produces", "target": "cpg.batch", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "precedes", "target": "proc.quality_release", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.quality_release",
+      "name": "Quality Check & Release",
+      "synonyms": ["qc release", "batch release", "quality control"],
+      "definition": "Test the pilot batch against specification and release it, or reject it. A rejected batch loops back to formulation or to the batch, depending on the cause.",
+      "stage": "Pilot Batch",
+      "owner": "Quality",
+      "inputs": ["cpg.batch", "cpg.specification"],
+      "outputs": ["cpg.quality_check"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.pilot_batch", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "checks", "target": "cpg.batch", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "branches_to", "target": "proc.pilot_batch", "direction": "outgoing", "confidence": 0.5},
+        {"predicate": "repeats_to", "target": "proc.formulate", "direction": "outgoing", "confidence": 0.3},
+        {"predicate": "precedes", "target": "proc.launch", "direction": "outgoing", "confidence": 1.0}
+      ]
+    },
+    {
+      "id": "proc.launch",
+      "name": "Product Launch",
+      "synonyms": ["commercial launch", "go-to-market", "product release"],
+      "definition": "Release the finished product to market: list the SKU, start full production and hand over the formula, claims and specifications to operations.",
+      "stage": "Launch",
+      "owner": "Marketing / Operations",
+      "inputs": ["cpg.product", "cpg.claim"],
+      "outputs": ["cpg.product"],
+      "relationships": [
+        {"predicate": "depends_on", "target": "proc.quality_release", "direction": "outgoing", "confidence": 1.0},
+        {"predicate": "produces", "target": "cpg.product", "direction": "outgoing", "confidence": 1.0}
+      ]
+    }
+  ]
+}

@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom'
 import {
-  Bot,
   Brain,
   ChevronRight,
   Database,
+  Library,
   Menu,
   MessageSquare,
-  PackageOpen,
   Scale,
+  Share2,
+  ShieldCheck,
   Sparkles,
+  Table2,
   Waypoints,
   X,
 } from 'lucide-react'
@@ -19,38 +21,68 @@ import { useSource } from '../context/SourceContext'
 import { clearSession, readSession } from '../session'
 import { cx } from '../utils/cx'
 
-/* NVIDIA's rail, then the options this app already had. */
-type NavItem = { to: string; label: string; icon: typeof Database; layer?: StrataLayer }
+/* Journey: Ontology (+ New connects data) → Data catalog → KG/Semantic/Context → Chat. */
+type NavItem = { to: string; label: string; icon: typeof Sparkles; layer?: StrataLayer }
 
-const NVIDIA_ITEMS: NavItem[] = [
-  { to: '/chat', label: 'Chat', icon: MessageSquare },
+const JOURNEY_ITEMS: NavItem[] = [
+  { to: '/tools/ontology', label: 'Ontology', icon: Sparkles },
   { to: '/data', label: 'Data', icon: Database },
+  { to: '/repository', label: 'Repository', icon: Library },
 ]
 
-const OUR_ITEMS: NavItem[] = [
-  { to: '/tools/ontology', label: 'Ontology', icon: Sparkles },
+const MEANING_ITEMS: NavItem[] = [
   { to: '/tools/graph', label: 'Knowledge graph', icon: Waypoints, layer: 'graph' },
   { to: '/tools/semantic', label: 'Semantic', icon: Scale, layer: 'semantic' },
   { to: '/tools/context', label: 'Context', icon: Brain, layer: 'context' },
-  { to: '/agents', label: 'Agents', icon: Bot, layer: 'agents' },
-  { to: '/use', label: 'Use anywhere', icon: PackageOpen },
 ]
 
-const NAV_ITEMS: NavItem[] = [...NVIDIA_ITEMS, ...OUR_ITEMS]
+const ACTION_ITEMS: NavItem[] = [
+  { to: '/chat', label: 'Chat with data', icon: MessageSquare },
+]
+
+const NAV_ITEMS: NavItem[] = [...JOURNEY_ITEMS, ...MEANING_ITEMS, ...ACTION_ITEMS]
 
 export function AppShell() {
   const session = readSession()
   const { health, healthError, loading } = useSource()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const location = useLocation()
+  const ontologyOid = useMemo(() => {
+    const m = location.pathname.match(/^\/tools\/ontology\/([^/]+)/)
+    const id = m?.[1]
+    if (!id || id === 'new' || id === 'all') return null
+    return id
+  }, [location.pathname])
+
+  const ontologyTab = useMemo(() => {
+    const raw = new URLSearchParams(location.search).get('tab')
+    if (raw === 'map' || raw === 'actions') return raw
+    return 'overview'
+  }, [location.search])
+
   const currentLabel = useMemo(() => {
+    if (ontologyOid) {
+      const sub = ({ overview: 'Overview', map: 'Map', actions: 'Actions' } as const)[ontologyTab as 'overview' | 'map' | 'actions']
+        ?? 'Overview'
+      return `Ontology · ${sub}`
+    }
     const item = NAV_ITEMS.find((nav) => location.pathname.startsWith(nav.to))
     return item?.label ?? 'Workspace'
-  }, [location.pathname])
+  }, [location.pathname, ontologyOid, ontologyTab])
+
+  const ontologySubs = useMemo(() => {
+    if (!ontologyOid) return [] as Array<{ tab: string; label: string; icon: typeof Table2; to: string }>
+    const base = `/tools/ontology/${encodeURIComponent(ontologyOid)}`
+    return [
+      { tab: 'overview', label: 'Overview', icon: Table2, to: base },
+      { tab: 'map', label: 'Map', icon: Share2, to: `${base}?tab=map` },
+      { tab: 'actions', label: 'Actions', icon: ShieldCheck, to: `${base}?tab=actions` },
+    ]
+  }, [ontologyOid])
 
   useEffect(() => {
     setDrawerOpen(false)
-  }, [location.pathname])
+  }, [location.pathname, location.search])
 
   useEffect(() => {
     if (!drawerOpen) return
@@ -63,11 +95,18 @@ export function AppShell() {
 
   // Only the layers this server offers (STRATA_LAYERS); all when it does not say.
   const on = health?.layers
-  const ours = OUR_ITEMS.filter((item) => !item.layer || !on || on.includes(item.layer))
-  const items = [...NVIDIA_ITEMS, ...ours]
+  const allow = (item: NavItem) => !item.layer || !on || on.includes(item.layer)
+  const journey = JOURNEY_ITEMS.filter(allow)
+  const meaning = MEANING_ITEMS.filter(allow)
+  const action = ACTION_ITEMS.filter(allow)
+  const items = [...journey, ...meaning, ...action]
+  const splitAfter = new Set([
+    journey[journey.length - 1]?.to,
+    meaning[meaning.length - 1]?.to,
+  ].filter(Boolean) as string[])
   if (!session) {
     const next = `${location.pathname}${location.search}`
-    return <Navigate to={`/login?next=${encodeURIComponent(next)}`} replace />
+    return <Navigate to={`/?signin=1&next=${encodeURIComponent(next)}`} replace />
   }
 
   const apiState = healthError
@@ -140,18 +179,44 @@ export function AppShell() {
             <nav className="sidebar__nav" aria-label="Workspace">
               {items.map((item, index) => {
                 const Icon = item.icon
-                const split = index === NVIDIA_ITEMS.length
+                const prev = items[index - 1]
+                const split = Boolean(prev && splitAfter.has(prev.to))
+                const isOntology = item.to === '/tools/ontology'
                 return (
-                  <span key={item.to} className={cx(split && 'nav-split-wrap')}>
+                  <span key={item.to} className={cx(split && 'nav-split-wrap', isOntology && 'nav-group')}>
                     {split ? <span className="nav-split" /> : null}
                     <NavLink
-                      to={item.to}
+                      to={ontologyOid && isOntology
+                        ? `/tools/ontology/${encodeURIComponent(ontologyOid)}`
+                        : item.to}
                       title={item.label}
-                      className={({ isActive }) => cx('nav-item', isActive && 'nav-item--active')}
+                      className={({ isActive }) => cx(
+                        'nav-item',
+                        (isActive || (isOntology && Boolean(ontologyOid))) && 'nav-item--active',
+                      )}
                     >
                       <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
                       <span>{item.label}</span>
                     </NavLink>
+                    {isOntology && ontologySubs.length ? (
+                      <div className="nav-sublist" role="group" aria-label="Ontology views">
+                        {ontologySubs.map((sub) => {
+                          const SubIcon = sub.icon
+                          const active = ontologyTab === sub.tab
+                          return (
+                            <NavLink
+                              key={sub.tab}
+                              to={sub.to}
+                              title={sub.label}
+                              className={cx('nav-subitem', active && 'nav-subitem--active')}
+                            >
+                              <SubIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+                              <span>{sub.label}</span>
+                            </NavLink>
+                          )
+                        })}
+                      </div>
+                    ) : null}
                   </span>
                 )
               })}

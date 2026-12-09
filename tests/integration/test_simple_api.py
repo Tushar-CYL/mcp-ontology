@@ -50,7 +50,10 @@ def built(api):
     assert started.status_code == 202
     job = _wait(api, started.json()["job_id"])
     assert job["status"] == "done", job
-    assert any("Published version 1" in s["text"] for s in job["steps"])
+    # Inside the app a build is a draft; a person certifies and publishes it.
+    assert any("Saved draft" in s["text"] for s in job["steps"])
+    from tests.integration._publish import publish_via_api
+    publish_via_api(api, job["result"]["ontology"])
     return job["result"]["ontology"]
 
 
@@ -76,11 +79,15 @@ def test_view_has_things_fields_links_in_plain_words(api, built):
     assert v["built"]["ai"]["used"] is True
 
 
-def test_context_and_edits_publish_new_versions(api, built):
+def test_context_and_edits_change_the_draft_not_the_live_version(api, built):
     out = api.post(f"/api/onto/{built}/context", json={"text": "battery_pct = Battery charge"})
     assert out.status_code == 200, out.text
     body = out.json()
-    assert body["changes"] and body["version"] == 2
+    assert body["changes"]
+    # an edit starts a new draft; the live version (v1) is untouched
+    life = api.get(f"/api/onto/{built}/lifecycle").json()
+    assert life["status"] == "draft" and life["live_version"] == 1
+    assert life["changes_since_live"]["total"] >= 1
     # Every response that carries the ontology carries what the screen reads.
     assert {"ai", "roles"} <= set(body["ontology"])
     field = api.put(f"/api/onto/{built}/fields",
@@ -90,7 +97,7 @@ def test_context_and_edits_publish_new_versions(api, built):
     assert {"ai", "roles"} <= set(field.json())
     thing = api.put(f"/api/onto/{built}/things", json={"key": "Site", "name": "Plant"})
     assert {t["name"] for t in thing.json()["things"]} >= {"Plant"}
-    assert thing.json()["version"] == 4
+    assert thing.json()["version"] == 1          # the live version did not move
     bad = api.put(f"/api/onto/{built}/fields", json={"key": "iot.readings.temp_c",
                                                        "role": "nonsense"})
     assert bad.status_code == 400

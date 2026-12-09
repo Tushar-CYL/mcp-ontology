@@ -1,0 +1,595 @@
+{
+ "ontology": "cpg",
+ "metric_definition": [
+  {
+   "metric_id": "cpg:average_measured_value",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "average_measured_value",
+   "title": "Average Measured Value",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT avg(CASE WHEN \"measured_value\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"measured_value\"::numeric END)::numeric AS value FROM semantic.v_quality_check",
+   "value_expr": "the average of Measured Value (Quality Check, column measured_value)",
+   "dimension": "check_type",
+   "dimension2": "result"
+  },
+  {
+   "metric_id": "cpg:average_net_weight_g",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "average_net_weight_g",
+   "title": "Average Net Weight",
+   "description": "",
+   "status": "proposed",
+   "unit": "g",
+   "base_sql": "SELECT avg(CASE WHEN \"net_weight_g\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"net_weight_g\"::numeric END)::numeric AS value FROM semantic.v_product",
+   "value_expr": "the average of Net Weight (Product, column net_weight_g)",
+   "dimension": "launch_status",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:average_pack_size_ml",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "average_pack_size_ml",
+   "title": "Average Pack Size",
+   "description": "",
+   "status": "proposed",
+   "unit": "mL",
+   "base_sql": "SELECT avg(CASE WHEN \"pack_size_ml\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"pack_size_ml\"::numeric END)::numeric AS value FROM semantic.v_product",
+   "value_expr": "the average of Pack Size (Product, column pack_size_ml)",
+   "dimension": "launch_status",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:average_percentage",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "average_percentage",
+   "title": "Average Ingredient Percentage",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT avg(CASE WHEN \"percentage\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"percentage\"::numeric END)::numeric AS value FROM semantic.v_formula_ingredient",
+   "value_expr": "the average of Ingredient Percentage (Formula Ingredient, column percentage)",
+   "dimension": "phase",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:average_spec_max",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "average_spec_max",
+   "title": "Average Specification Maximum",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT avg(CASE WHEN \"spec_max\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"spec_max\"::numeric END)::numeric AS value FROM semantic.v_quality_check",
+   "value_expr": "the average of Specification Maximum (Quality Check, column spec_max)",
+   "dimension": "check_type",
+   "dimension2": "result"
+  },
+  {
+   "metric_id": "cpg:average_spec_min",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "average_spec_min",
+   "title": "Average Specification Minimum",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT avg(CASE WHEN \"spec_min\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"spec_min\"::numeric END)::numeric AS value FROM semantic.v_quality_check",
+   "value_expr": "the average of Specification Minimum (Quality Check, column spec_min)",
+   "dimension": "check_type",
+   "dimension2": "result"
+  },
+  {
+   "metric_id": "cpg:average_target_value",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "average_target_value",
+   "title": "Average Target Value",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT avg(CASE WHEN \"target_value\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"target_value\"::numeric END)::numeric AS value FROM semantic.v_specification",
+   "value_expr": "the average of Target Value (Product Specification, column target_value)",
+   "dimension": "spec_type",
+   "dimension2": "approved"
+  },
+  {
+   "metric_id": "cpg:brand_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "brand_count",
+   "title": "Number of Brand records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_brand",
+   "value_expr": "how many Brand records there are",
+   "dimension": "business_unit",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:ingredient_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "ingredient_count",
+   "title": "Number of Ingredient records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_ingredient",
+   "value_expr": "how many Ingredient records there are",
+   "dimension": "function",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:manufacturing_plant_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "manufacturing_plant_count",
+   "title": "Number of Manufacturing Plant records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_plant",
+   "value_expr": "how many Manufacturing Plant records there are",
+   "dimension": "country",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:packaging_component_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "packaging_component_count",
+   "title": "Number of Packaging Component records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_packaging_component",
+   "value_expr": "how many Packaging Component records there are",
+   "dimension": "component_type",
+   "dimension2": "recyclable"
+  },
+  {
+   "metric_id": "cpg:product_category_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "product_category_count",
+   "title": "Number of Product Category records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_category",
+   "value_expr": "how many Product Category records there are",
+   "dimension": "category_name",
+   "dimension2": "segment"
+  },
+  {
+   "metric_id": "cpg:product_claim_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "product_claim_count",
+   "title": "Number of Product Claim records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_claim",
+   "value_expr": "how many Product Claim records there are",
+   "dimension": "claim_type",
+   "dimension2": "approved"
+  },
+  {
+   "metric_id": "cpg:product_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "product_count",
+   "title": "Number of Product records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_product",
+   "value_expr": "how many Product records there are",
+   "dimension": "launch_status",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:product_formula_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "product_formula_count",
+   "title": "Number of Product Formula records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_formula",
+   "value_expr": "how many Product Formula records there are",
+   "dimension": "status",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:production_batch_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "production_batch_count",
+   "title": "Number of Production Batch records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_batch",
+   "value_expr": "how many Production Batch records there are",
+   "dimension": "disposition",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:production_order_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "production_order_count",
+   "title": "Number of Production Order records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_production_order",
+   "value_expr": "how many Production Order records there are",
+   "dimension": "status",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:product_specification_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "product_specification_count",
+   "title": "Number of Product Specification records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_specification",
+   "value_expr": "how many Product Specification records there are",
+   "dimension": "spec_type",
+   "dimension2": "approved"
+  },
+  {
+   "metric_id": "cpg:quality_check_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "quality_check_count",
+   "title": "Number of Quality Check records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_quality_check",
+   "value_expr": "how many Quality Check records there are",
+   "dimension": "check_type",
+   "dimension2": "result"
+  },
+  {
+   "metric_id": "cpg:raw_material_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "raw_material_count",
+   "title": "Number of Raw Material records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_raw_material",
+   "value_expr": "how many Raw Material records there are",
+   "dimension": "material_type",
+   "dimension2": "unit_of_measure"
+  },
+  {
+   "metric_id": "cpg:rejected_production_batches",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "rejected_production_batches",
+   "title": "Rejected Production Batches",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_batch WHERE lower(disposition) LIKE '%reject%'",
+   "value_expr": "Rejected Production Batches is the number of Batch ID of Production Batch records with Batch Disposition Rejected",
+   "dimension": "disposition",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:supplier_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "supplier_count",
+   "title": "Number of Supplier records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_supplier",
+   "value_expr": "how many Supplier records there are",
+   "dimension": "country",
+   "dimension2": "approved"
+  },
+  {
+   "metric_id": "cpg:total_measured_value",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "total_measured_value",
+   "title": "Total Measured value",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT sum(CASE WHEN \"measured_value\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"measured_value\"::numeric END)::numeric AS value FROM semantic.v_quality_check",
+   "value_expr": "the sum of Measured value (Trial Result, column measured_value)",
+   "dimension": "check_type",
+   "dimension2": "result"
+  },
+  {
+   "metric_id": "cpg:total_quantity",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "total_quantity",
+   "title": "Total Order Quantity",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT sum(CASE WHEN \"quantity\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"quantity\"::numeric END)::numeric AS value FROM semantic.v_production_order",
+   "value_expr": "the sum of Order Quantity (Production Order, column quantity)",
+   "dimension": "status",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:total_quantity_kg",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "total_quantity_kg",
+   "title": "Total Batch Quantity",
+   "description": "",
+   "status": "proposed",
+   "unit": "kg",
+   "base_sql": "SELECT sum(CASE WHEN \"quantity_kg\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"quantity_kg\"::numeric END)::numeric AS value FROM semantic.v_batch",
+   "value_expr": "the sum of Batch Quantity (Production Batch, column quantity_kg)",
+   "dimension": "disposition",
+   "dimension2": null
+  },
+  {
+   "metric_id": "cpg:total_target_value",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "total_target_value",
+   "title": "Total Target Value",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT sum(CASE WHEN \"target_value\" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN \"target_value\"::numeric END)::numeric AS value FROM semantic.v_specification",
+   "value_expr": "the sum of Target Value (Product Specification, column target_value)",
+   "dimension": "spec_type",
+   "dimension2": "approved"
+  },
+  {
+   "metric_id": "cpg:trial_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "trial_count",
+   "title": "Number of Trial records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_trial",
+   "value_expr": "how many Trial records there are",
+   "dimension": "trial_type",
+   "dimension2": "outcome"
+  },
+  {
+   "metric_id": "cpg:trial_result_count",
+   "tenant_id": "default",
+   "ontology_id": "cpg",
+   "name": "trial_result_count",
+   "title": "Number of Trial Result records",
+   "description": "",
+   "status": "proposed",
+   "unit": null,
+   "base_sql": "SELECT count(*)::bigint AS value FROM semantic.v_trial_result",
+   "value_expr": "how many Trial Result records there are",
+   "dimension": "pass_fail",
+   "dimension2": "unit"
+  }
+ ],
+ "metric_version": [
+  {
+   "metric_id": "cpg:average_measured_value",
+   "version": 1,
+   "title": "Average Measured Value",
+   "value_expr": "the average of Measured Value (Quality Check, column measured_value)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:average_net_weight_g",
+   "version": 1,
+   "title": "Average Net Weight",
+   "value_expr": "the average of Net Weight (Product, column net_weight_g)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:average_pack_size_ml",
+   "version": 1,
+   "title": "Average Pack Size",
+   "value_expr": "the average of Pack Size (Product, column pack_size_ml)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:average_percentage",
+   "version": 1,
+   "title": "Average Ingredient Percentage",
+   "value_expr": "the average of Ingredient Percentage (Formula Ingredient, column percentage)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:average_spec_max",
+   "version": 1,
+   "title": "Average Specification Maximum",
+   "value_expr": "the average of Specification Maximum (Quality Check, column spec_max)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:average_spec_min",
+   "version": 1,
+   "title": "Average Specification Minimum",
+   "value_expr": "the average of Specification Minimum (Quality Check, column spec_min)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:average_target_value",
+   "version": 1,
+   "title": "Average Target Value",
+   "value_expr": "the average of Target Value (Product Specification, column target_value)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:brand_count",
+   "version": 1,
+   "title": "Number of Brand records",
+   "value_expr": "how many Brand records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:ingredient_count",
+   "version": 1,
+   "title": "Number of Ingredient records",
+   "value_expr": "how many Ingredient records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:manufacturing_plant_count",
+   "version": 1,
+   "title": "Number of Manufacturing Plant records",
+   "value_expr": "how many Manufacturing Plant records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:packaging_component_count",
+   "version": 1,
+   "title": "Number of Packaging Component records",
+   "value_expr": "how many Packaging Component records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:product_category_count",
+   "version": 1,
+   "title": "Number of Product Category records",
+   "value_expr": "how many Product Category records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:product_claim_count",
+   "version": 1,
+   "title": "Number of Product Claim records",
+   "value_expr": "how many Product Claim records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:product_count",
+   "version": 1,
+   "title": "Number of Product records",
+   "value_expr": "how many Product records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:product_formula_count",
+   "version": 1,
+   "title": "Number of Product Formula records",
+   "value_expr": "how many Product Formula records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:production_batch_count",
+   "version": 1,
+   "title": "Number of Production Batch records",
+   "value_expr": "how many Production Batch records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:production_order_count",
+   "version": 1,
+   "title": "Number of Production Order records",
+   "value_expr": "how many Production Order records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:product_specification_count",
+   "version": 1,
+   "title": "Number of Product Specification records",
+   "value_expr": "how many Product Specification records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:quality_check_count",
+   "version": 1,
+   "title": "Number of Quality Check records",
+   "value_expr": "how many Quality Check records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:raw_material_count",
+   "version": 1,
+   "title": "Number of Raw Material records",
+   "value_expr": "how many Raw Material records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:rejected_production_batches",
+   "version": 1,
+   "title": "Rejected Production Batches",
+   "value_expr": "Rejected Production Batches is the number of Batch ID of Production Batch records with Batch Disposition Rejected",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:supplier_count",
+   "version": 1,
+   "title": "Number of Supplier records",
+   "value_expr": "how many Supplier records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:total_measured_value",
+   "version": 1,
+   "title": "Total Measured value",
+   "value_expr": "the sum of Measured value (Trial Result, column measured_value)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:total_quantity",
+   "version": 1,
+   "title": "Total Order Quantity",
+   "value_expr": "the sum of Order Quantity (Production Order, column quantity)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:total_quantity_kg",
+   "version": 1,
+   "title": "Total Batch Quantity",
+   "value_expr": "the sum of Batch Quantity (Production Batch, column quantity_kg)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:total_target_value",
+   "version": 1,
+   "title": "Total Target Value",
+   "value_expr": "the sum of Target Value (Product Specification, column target_value)",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:trial_count",
+   "version": 1,
+   "title": "Number of Trial records",
+   "value_expr": "how many Trial records there are",
+   "certified_at": null
+  },
+  {
+   "metric_id": "cpg:trial_result_count",
+   "version": 1,
+   "title": "Number of Trial Result records",
+   "value_expr": "how many Trial Result records there are",
+   "certified_at": null
+  }
+ ]
+}

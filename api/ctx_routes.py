@@ -20,8 +20,22 @@ from context import engine as ctx
 from knowledge_graph.explore import GraphError
 
 
+class SeedFact(BaseModel):
+    text: str = Field(..., min_length=1, max_length=500)
+    kind: str = Field("number", max_length=40)
+    source: str = Field("context graph", max_length=80)
+    citation: str | None = Field(None, max_length=120)
+
+
 class BuildRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
+    budget_chars: int = Field(ctx.BUDGET, ge=200, le=8000)
+    seed_facts: list[SeedFact] = Field(default_factory=list, max_length=12)
+    node_id: str | None = Field(None, max_length=200)
+
+
+class NodeAskRequest(BaseModel):
+    node_id: str = Field(..., min_length=1, max_length=200)
     budget_chars: int = Field(ctx.BUDGET, ge=200, le=8000)
 
 
@@ -67,16 +81,64 @@ def register(app, platform, error) -> None:
 
     @app.get("/api/ctx/{oid}/insights")
     def ctx_insights(oid: str, request: Request):
+        """Legacy glance charts (kept for tests / older clients)."""
         from context.insights import insights
         return guard(lambda: insights(platform(request).layer, oid))
+
+    @app.get("/api/ctx/{oid}/graph")
+    def ctx_graph(oid: str, request: Request):
+        """Context graph: story around connections (events, tiers, memory, provenance)."""
+        from context.graph_overview import overview
+        return guard(lambda: overview(platform(request).layer, oid))
 
     @app.post("/api/ctx/{oid}/build")
     def ctx_build(oid: str, request: Request, body: BuildRequest):
         from context import gaps
+        from context.graph_overview import overview as ctx_overview
         layer = platform(request).layer
-        out = guard(lambda: ctx.build(layer, oid, body.question,
-                                      budget_chars=body.budget_chars, client=ai_client()))
+        seeds = [s.model_dump() for s in body.seed_facts]
+        question = body.question
+        if body.node_id or not seeds:
+            graph = guard(lambda: ctx_overview(layer, oid))
+            node = None
+            if body.node_id:
+                node = next((n for n in graph["nodes"] if n["id"] == body.node_id), None)
+                if not node:
+                    raise error(404, "NotFound", f"context node {body.node_id!r} not found")
+            elif not seeds:
+                # Free-text that matches a graph node's canned question inherits its seeds.
+                qnorm = " ".join(question.lower().split())
+                node = next((n for n in graph["nodes"]
+                             if n.get("question") and " ".join(n["question"].lower().split()) == qnorm),
+                            None)
+            if node is not None:
+                if not seeds:
+                    seeds = list(node.get("seed_facts") or [])
+                question = body.question.strip() or node.get("question") or question
+        out = guard(lambda: ctx.build(layer, oid, question,
+                                      budget_chars=body.budget_chars, client=ai_client(),
+                                      seed_facts=seeds))
         out["gap"] = gaps.record(layer.graph, oid, out, source="context")
+        return out
+
+    @app.post("/api/ctx/{oid}/ask-node")
+    def ctx_ask_node(oid: str, request: Request, body: NodeAskRequest):
+        """Answer from a context-graph node: uses its measured seed facts + pack."""
+        from context import gaps
+        from context.graph_overview import overview as ctx_overview
+        layer = platform(request).layer
+        graph = guard(lambda: ctx_overview(layer, oid))
+        node = next((n for n in graph["nodes"] if n["id"] == body.node_id), None)
+        if not node:
+            raise error(404, "NotFound", f"context node {body.node_id!r} not found")
+        question = node.get("question") or f"Explain {node.get('label')}"
+        out = guard(lambda: ctx.build(
+            layer, oid, question,
+            budget_chars=body.budget_chars, client=ai_client(),
+            seed_facts=list(node.get("seed_facts") or []),
+        ))
+        out["gap"] = gaps.record(layer.graph, oid, out, source="context")
+        out["node"] = {"id": node["id"], "kind": node["kind"], "label": node["label"]}
         return out
 
     @app.get("/api/ctx/{oid}/gaps")

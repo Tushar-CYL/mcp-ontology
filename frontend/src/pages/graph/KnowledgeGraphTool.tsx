@@ -11,6 +11,7 @@ import { PageHeader } from '../../components/PageHeader'
 import { useAsync } from '../../hooks/useAsync'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { GraphPicture } from './GraphPicture'
+import { KgValidatePanel } from './KgValidatePanel'
 
 /**
  * The Knowledge graph tool: build from the header, then read records as
@@ -101,7 +102,7 @@ function Builder({ oid, name, choices, onSwitch }: {
       <PageHeader
         eyebrow="Knowledge graph"
         title={name}
-        description="Your data, connected. Switch Globes, Record by record, or Connections below."
+        description="Your data, connected. Open Record by record for the interactive knowledge graph, or switch Globes and Connections."
         actions={(
           <div className="kg-header-actions">
             {choices.length > 1 ? (
@@ -122,7 +123,12 @@ function Builder({ oid, name, choices, onSwitch }: {
       ) : null}
 
       {building && !ready ? <LoadingState label="Building knowledge graph" /> : null}
-      {ready ? <GraphPicture oid={oid} overview={o} /> : null}
+      {ready ? (
+        <>
+          <GraphPicture oid={oid} overview={o} />
+          <KgValidatePanel oid={oid} />
+        </>
+      ) : null}
     </div>
   )
 }

@@ -128,8 +128,9 @@ class Writer:
         self._fh.close()
 
 
-def generate(out: Path, scale: str = "medium", seed: int = 42) -> dict[str, int]:
+def generate(out: Path, scale: str = "medium", seed: int = 42, bad: float | None = None) -> dict[str, int]:
     """Write every CSV table under ``out`` and return the row count per table."""
+    bad_rate = BAD if bad is None else float(bad)
     cfg = SCALES[scale]
     rnd = random.Random(seed)
     out.mkdir(parents=True, exist_ok=True)
@@ -163,7 +164,7 @@ def generate(out: Path, scale: str = "medium", seed: int = 42) -> dict[str, int]
     suppliers = []
     for i in range(1, cfg.suppliers + 1):
         sid = _code("SUP", i, 5); suppliers.append(sid)
-        risk = "Unknown" if chance(BAD) else pick(RISK_RATINGS)   # bad: invalid rating
+        risk = "Unknown" if chance(bad_rate) else pick(RISK_RATINGS)   # bad: invalid rating
         w.write([sid, f"Supplier {i:05d}", pick(COUNTRIES), risk,
                  "Y" if chance(0.85) else "N"])
     counts[w.name] = w.rows; w.close()
@@ -189,7 +190,7 @@ def generate(out: Path, scale: str = "medium", seed: int = 42) -> dict[str, int]
         iid = _code("ING", i, 6); ingredients.append(iid)
         base = pick(INGREDIENT_BASES)
         name = base
-        if dup_name and chance(BAD):                 # bad: same name, different id
+        if dup_name and chance(bad_rate):                 # bad: same name, different id
             name = dup_name
         elif chance(0.02):
             dup_name = base
@@ -209,8 +210,8 @@ def generate(out: Path, scale: str = "medium", seed: int = 42) -> dict[str, int]
         size = pick([30, 50, 75, 100, 150, 200, 250, 400, 500, 1000])
         # A guaranteed handful of each flaw (deterministic, so the review/proof
         # features always have something to show), plus a probabilistic tail.
-        gtin = "" if (3 <= i <= 7 or chance(BAD)) else f"{rnd.randrange(10**12, 10**13)}"
-        status = "" if (8 <= i <= 12 or chance(BAD)) else pick(LAUNCH_STATUS)
+        gtin = "" if (3 <= i <= 7 or chance(bad_rate)) else f"{rnd.randrange(10**12, 10**13)}"
+        status = "" if (8 <= i <= 12 or chance(bad_rate)) else pick(LAUNCH_STATUS)
         w.write([pid, f"{pick(CATEGORY_WORDS)} {size}ml {i:06d}", brand, cat,
                  size, gtin, status, round(size * rnd.uniform(0.9, 1.1), 1)])
     counts[w.name] = w.rows; w.close()
@@ -240,10 +241,10 @@ def generate(out: Path, scale: str = "medium", seed: int = 42) -> dict[str, int]
             if ing in used:
                 continue
             used.add(ing)
-            if chance(BAD / 2):
+            if chance(bad_rate / 2):
                 ing = "ING-999999"                     # bad: orphan ingredient
             pct = round(rnd.uniform(0.01, 40), 2)
-            if chance(BAD):
+            if chance(bad_rate):
                 pct = -pct                             # bad: negative percentage
             w.write([f, ing, pct, pick(["A", "B", "C", "Water", "Oil"])])
     counts[w.name] = w.rows; w.close()
@@ -351,11 +352,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Generate a CPG personal-care dataset as CSVs.")
     ap.add_argument("--scale", choices=list(SCALES), default="medium")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--bad", type=float, default=None,
+                    help="Share of deliberate data-quality problems (default 0.012).")
     ap.add_argument("--out", default="data/raw/cpg", help="Output folder for the CSVs.")
     args = ap.parse_args()
     out = Path(args.out)
-    print(f"Generating CPG dataset (scale={args.scale}, seed={args.seed}) -> {out}")
-    counts = generate(out, args.scale, args.seed)
+    print(f"Generating CPG dataset (scale={args.scale}, seed={args.seed}, bad={args.bad}) -> {out}")
+    counts = generate(out, args.scale, args.seed, bad=args.bad)
     total = sum(counts.values())
     width = max(len(n) for n in counts)
     for name, n in counts.items():

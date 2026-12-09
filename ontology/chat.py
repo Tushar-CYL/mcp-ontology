@@ -271,6 +271,29 @@ def _from_context(layer, ontology_id: str, question: str, client=None,
 
     detail = _detail(things, metric, sql, rows, status, checks)
 
+    thinking = [
+        {"title": "Understand the question",
+         "detail": (understand.get("summary")
+                    or f"Matched coverage {float(understand.get('coverage') or 0):.0%}."),
+         "status": "ok" if things or records else "warn"},
+        {"title": "Match concepts",
+         "detail": (", ".join(things[:8]) if things
+                    else "No published ontology terms matched strongly."),
+         "status": "ok" if things else "warn"},
+        {"title": "Gather layer evidence",
+         "detail": "; ".join(f"{l['layer']}: {l['what']}" for l in layers) or "No layers contributed.",
+         "status": "ok" if layers else "warn"},
+        {"title": "Check live data",
+         "detail": (f"SQL ran · {len(rows):,} row(s)." if sql and rows
+                    else ("Catalogue / facts only — no SQL table." if not sql
+                          else "SQL present but no rows.")),
+         "status": "ok" if (sql and rows) or fact_cards or metric else "warn"},
+        {"title": "Form the answer",
+         "detail": f"Source={source}; confidence={confidence}."
+                   + (f" {warning}" if warning else ""),
+         "status": "ok" if answerable else "todo"},
+    ]
+
     return {
         "ontology": ontology_id,
         "version": (out.get("ontology") or {}).get("version"),
@@ -296,22 +319,401 @@ def _from_context(layer, ontology_id: str, question: str, client=None,
         "metric": metric,
         "facts": fact_cards,
         "layers_used": layers,
+        "thinking": [],
         "answer_status": "answered" if answerable and confidence != "low" else status,
         "answer_source": source,
     }
 
 
+def _strip_layer_instructions(question: str) -> str:
+    """Ask-about prompts name other layers on purpose; strip that for intent only."""
+    q = question or ""
+    for phrase in (
+        r"use ontology[, ]*knowledge[- ]graph[, ]*semantic(?: metrics)?[, ]*(?:and )?context"
+        r"(?: layers?)?(?: —|\s*-\s*|[,:])?[^.]*\.?",
+        r"not raw unlabelled columns\.?",
+        r"\b(?:ontology|knowledge[- ]graph|semantic|context)(?: layers?)?\b",
+    ):
+        q = re.sub(phrase, " ", q, flags=re.I)
+    return re.sub(r"\s+", " ", q).strip()
+
+
+def _wants_terms_overview(question: str) -> bool:
+    """Overview / N of N terms / business brief across the catalogue."""
+    q = f" {re.sub(r'[^a-z0-9]+', ' ', (question or '').lower())} "
+    overviewish = any(w in q for w in (
+        " business brief ", " overview ", " catalogue ", " catalog ",
+        " all terms ", " all concepts ", " the terms ", " the concepts ",
+        " of terms ", " of concepts ", " terms cover ", " concepts cover ",
+        " cover ", " covers ", " what do the ", " what are the concepts ",
+        " what are the terms ", " list concepts ", " list terms ",
+        " meanings came from ", " where the meanings ",
+    ))
+    countish = bool(re.search(r"\b\d+\s+(of\s+\d+\s+)?(terms?|concepts?)\b", (question or "").lower()))
+    return overviewish or countish
+
+
+def _answer_terms_overview(layer, ontology_id: str, question: str) -> dict:
+    """Detailed brief of published terms using ontology + graph + semantic + context signals."""
+    from ontology import simple
+    from knowledge_graph import explore as kg
+    from semantic import model as sem
+
+    view = simple.view(layer.graph, ontology_id)
+    things = list(view.get("things") or [])
+    links = list(view.get("links") or [])
+    link_n = {}
+    for link in links:
+        for side in (link.get("from_thing"), link.get("to_thing")):
+            if side:
+                link_n[side] = link_n.get(side, 0) + 1
+
+    kg_bits = []
+    try:
+        kg_over = kg.overview(layer, ontology_id)
+        conns = kg_over.get("connections") or []
+        kg_bits.append(f"{len(conns)} graph connection(s)")
+        proved = sum(1 for c in conns if (c.get("status") or "") in ("proved", "ok", "ready"))
+        if proved:
+            kg_bits.append(f"{proved} proved")
+    except Exception:  # noqa: BLE001
+        kg_over = {}
+
+    metrics = []
+    try:
+        sem_over = sem.overview(layer, ontology_id)
+        metrics = [m for m in (sem_over.get("metrics") or []) if m.get("status") == "certified"]
+    except Exception:  # noqa: BLE001
+        metrics = []
+
+    columns = ["Term", "Meaning", "Fields", "Links", "Records"]
+    rows = []
+    lines = []
+    for t in things[:40]:
+        meaning = (t.get("description") or "").strip() or "No description yet"
+        fields = len(t.get("fields") or [])
+        n_links = link_n.get(t.get("name"), 0)
+        records = t.get("records")
+        rows.append([t.get("name"), meaning[:160], fields, n_links, records])
+        rec = f"{records:,} records" if isinstance(records, int) else "records unknown"
+        lines.append(
+            f"{t.get('name')}: {meaning[:120]} · {fields} fields · {n_links} links · {rec}."
+        )
+
+    headline = (
+        f"{view.get('name') or ontology_id} covers {len(things)} published concept"
+        f"{'s' if len(things) != 1 else ''}."
+    )
+    graph_bit = (" Knowledge graph: " + ", ".join(kg_bits) + ".") if kg_bits else ""
+    metric_bit = (
+        f" Semantic: {len(metrics)} certified metric{'s' if len(metrics) != 1 else ''}."
+        if metrics else " Semantic: no certified metrics yet."
+    )
+    next_q = (
+        " Next: ask about one concept’s records, a certified metric, or a missing link."
+    )
+    text = " ".join([headline, " ".join(lines[:8]), graph_bit, metric_bit, next_q]).strip()
+    if len(lines) > 8:
+        text = text.replace(next_q, f" …plus {len(lines) - 8} more concepts." + next_q)
+
+    layers = [
+        {"layer": "ontology", "what": f"{len(things)} published terms and links"},
+    ]
+    if kg_bits:
+        layers.append({"layer": "knowledge graph", "what": ", ".join(kg_bits)})
+    if metrics:
+        layers.append({"layer": "semantic", "what": f"{len(metrics)} certified metrics"})
+    layers.append({"layer": "context", "what": "assembled catalogue brief"})
+
+    sections = [
+        {
+            "title": "Direct answer",
+            "summary": headline,
+            "bullets": lines[:10] or ["No concepts published yet."],
+        },
+        {
+            "title": "How it connects",
+            "summary": ("; ".join(kg_bits) if kg_bits else "No graph overview signals yet.")
+                       + f" · {len(links)} ontology links.",
+            "bullets": [
+                f"{ln.get('from_thing')} → {ln.get('to_thing')}"
+                for ln in links[:8]
+            ] or ["Links will appear after the ontology is connected."],
+        },
+        {
+            "title": "Numbers & evidence",
+            "summary": metric_bit.strip(),
+            "bullets": [
+                f"{m.get('title') or m.get('name')}"
+                + (f" = {_fmt_num(m.get('value'))}" if m.get("value") is not None else "")
+                for m in metrics[:8]
+            ] or ["Certify metrics on Semantic before numbers are trusted in Chat."],
+        },
+        {
+            "title": "What to do next",
+            "summary": "Useful follow-ups. Table / SQL / chart only when you need them.",
+            "bullets": [
+                "Explain one concept in detail — meaning, fields, links, and records.",
+                "Which concepts still need a look, and why?",
+                "How many records does the largest concept hold?",
+            ],
+        },
+    ]
+
+    return {
+        "ontology": ontology_id,
+        "version": view.get("version"),
+        "question": question,
+        "coverage": 1.0 if things else 0.0,
+        "things": [t.get("name") for t in things[:12]],
+        "unknown_words": [],
+        "sql": None,
+        "rows": rows,
+        "columns": columns,
+        "row_count": len(rows),
+        "truncated": len(things) > 40,
+        "fields_used": [],
+        "repaired": False,
+        "answerable": bool(things),
+        "explanation": text,
+        "detail": "Structured overview from ontology, graph, and semantic signals",
+        "confidence": "high" if things else "low",
+        "checks": [
+            _check("catalogue", True, f"{len(things)} concepts from the published ontology.", "info"),
+            _check("layers", True, "Used ontology + graph + semantic + context signals.", "info"),
+        ],
+        "mode": "explain",
+        "note": "",
+        "records": [],
+        "metric": None,
+        "facts": [{"text": line, "source": "ontology", "citation": f"term:{t.get('key')}"}
+                  for t, line in zip(things[:12], lines[:12])],
+        "sections": sections,
+        "layers_used": layers,
+        "thinking": [],
+        "answer_status": "answered" if things else "not_enough",
+        "answer_source": "catalogue",
+        "offers": {"table": bool(rows), "sql": False, "chart": bool(rows)},
+        "headline": f"{view.get('name') or ontology_id} — overview",
+    }
+
+
 def _wants_metric_list(question: str) -> bool:
     q = f" {re.sub(r'[^a-z0-9]+', ' ', (question or '').lower())} "
+    # Term briefs often say "related metrics" — that is not a metric catalogue ask.
+    if any(w in q for w in (
+        " business term ", " explain ", " definition ", " column attribute ",
+        " of terms ", " meanings came ", " ask next ",
+    )):
+        return False
     has_metric = any(w in q for w in (" metric ", " metrics ", " kpi ", " kpis ", " measure ", " measures "))
     listish = any(w in q for w in (
-        " which ", " what ", " list ", " show ", " give ", " available ", " trust ",
-        " certified ", " semantic ", " symentic ", " all ",
+        " which ", " list ", " show me ", " give me ", " available ", " trust ",
+        " certified ", " all metrics ", " all kpis ",
     ))
     # "which certified metrics", "give me semantic metrics", "list KPIs"
     return has_metric and listish and not any(w in q for w in (
         " how many ", " how much ", " total ", " average ", " by ",
     ))
+
+
+def _match_term(view: dict, question: str) -> dict | None:
+    """Best published term named in the question (quoted name wins)."""
+    things = list(view.get("things") or [])
+    if not things:
+        return None
+    q = question or ""
+    quoted = re.findall(r'["“”\']([^"“”\']{2,80})["“”\']', q)
+    lower_map = {str(t.get("name") or "").lower(): t for t in things}
+    for raw in quoted:
+        hit = lower_map.get(raw.strip().lower())
+        if hit:
+            return hit
+    q_low = q.lower()
+    ranked = sorted(
+        things,
+        key=lambda t: len(str(t.get("name") or "")),
+        reverse=True,
+    )
+    for t in ranked:
+        name = str(t.get("name") or "")
+        if len(name) >= 3 and name.lower() in q_low:
+            return t
+    # "Customer Order" is not a published name; "order" still identifies Production Order.
+    q_words = {w for w in re.findall(r"[a-z0-9]+", q_low) if len(w) > 3}
+    best, best_score = None, 0
+    for t in things:
+        name = str(t.get("name") or "")
+        words = {w for w in re.findall(r"[a-z0-9]+", name.lower()) if len(w) > 3}
+        score = len(q_words & words)
+        if score > best_score:
+            best, best_score = t, score
+    return best if best_score else None
+
+
+def _wants_term_brief(question: str, view: dict) -> bool:
+    q = f" {re.sub(r'[^a-z0-9]+', ' ', (question or '').lower())} "
+    cues = any(w in q for w in (
+        " business term ", " explain ", " definition ", " tell me about ",
+        " describe ", " meaning ", " column attribute ", " what is ",
+    ))
+    return cues and _match_term(view, question) is not None
+
+
+def _answer_term_brief(layer, ontology_id: str, question: str) -> dict:
+    """Structured brief for one published concept. Catalogue only, so it returns."""
+    from ontology import simple
+
+    view = simple.view(layer.graph, ontology_id)
+    term = _match_term(view, question)
+    if not term:
+        return {
+            "ontology": ontology_id, "version": view.get("version"), "question": question,
+            "coverage": 0.0, "things": [], "unknown_words": [], "sql": None,
+            "rows": [], "columns": [], "row_count": 0, "truncated": False,
+            "fields_used": [], "repaired": False, "answerable": False,
+            "explanation": "No matching published concept was found for that question.",
+            "detail": "Pick a concept from the ontology overview.", "confidence": "low",
+            "checks": [], "mode": "explain", "note": "", "records": [], "metric": None,
+            "facts": [], "sections": [], "layers_used": [],
+            "thinking": [],
+            "answer_status": "not_enough", "answer_source": "catalogue",
+            "offers": {"table": False, "sql": False, "chart": False},
+            "headline": "Not found",
+        }
+
+    name = term.get("name") or "Concept"
+    meaning = (term.get("description") or "").strip() or "No definition has been published yet."
+    fields = list(term.get("fields") or [])
+    links = [ln for ln in (view.get("links") or [])
+             if ln.get("from_thing") == name or ln.get("to_thing") == name]
+    records = term.get("records")
+    calc_n = len([c for c in (view.get("calculations") or []) if c.get("thing") == name])
+
+    # Catalogue only. kg.overview and sem.overview scan the warehouse and
+    # leave Chat with Data on "Checking..." for minutes.
+    related_metrics = [
+        {"title": c.get("name"), "name": c.get("name"), "status": c.get("status")}
+        for c in (view.get("calculations") or [])
+        if c.get("thing") == name
+    ]
+    kg_bits = []
+
+    certified = [m for m in related_metrics if m.get("status") == "certified"]
+    proposed = [m for m in related_metrics if m.get("status") == "proposed"]
+    rec_line = f"{records:,} live records" if isinstance(records, int) else "record count not published"
+
+    sections = [
+        {
+            "title": "Direct answer",
+            "summary": meaning,
+            "bullets": [
+                f"{name} is published in “{view.get('name') or ontology_id}”.",
+                f"Source: {term.get('by') or 'engine'}." if term.get("by") else None,
+                f"Records: {rec_line}.",
+            ],
+        },
+        {
+            "title": "Definition & fields",
+            "summary": f"{name} has {len(fields)} published field"
+                       f"{'s' if len(fields) != 1 else ''}.",
+            "bullets": [
+                f"{f.get('label') or f.get('column')}: {(f.get('meaning') or f.get('role_label') or 'no meaning yet')}"
+                for f in fields[:12]
+            ] or ["No fields published yet."],
+        },
+        {
+            "title": "How it connects",
+            "summary": (f"{len(links)} ontology link{'s' if len(links) != 1 else ''}"
+                        + (f" · {len(kg_bits)} graph connection(s)" if kg_bits else "")
+                        + "."),
+            "bullets": [
+                f"{ln.get('from_thing')} → {ln.get('to_thing')}"
+                + (f" ({ln.get('label')})" if ln.get("label") else "")
+                for ln in links[:8]
+            ] or [f"No links published for {name} yet."],
+        },
+        {
+            "title": "Numbers & evidence",
+            "summary": f"{name} currently shows {rec_line}"
+                       + (f" and {calc_n} SQL attribute(s)." if calc_n else "."),
+            "bullets": (
+                [f"Certified: {m.get('title') or m.get('name')}" for m in certified[:6]]
+                + [f"Proposed: {m.get('title') or m.get('name')}" for m in proposed[:6]]
+            ) or [
+                f"No certified metrics bound to {name} yet.",
+                "Ask for a table or chart if you want the live field layout.",
+            ],
+        },
+        {
+            "title": "What to do next",
+            "summary": "Follow-ups grounded in the published layers.",
+            "bullets": [
+                f"How many {name} records are there, and what drives that count?",
+                f"Which concepts link to {name}, and are those links proved in the graph?",
+                f"Is there a certified metric for {name} I can trust?",
+            ],
+        },
+    ]
+    for sec in sections:
+        sec["bullets"] = [b for b in (sec.get("bullets") or []) if b]
+
+    explanation = (
+        f"{name}: {meaning} "
+        f"It has {len(fields)} fields, {len(links)} links, and {rec_line}. "
+        + (f"{len(certified)} certified metric(s) relate to it."
+           if certified else "No certified metrics relate to it yet.")
+    )
+
+    columns = ["Field", "Meaning", "Role"]
+    rows = [[f.get("label") or f.get("column"), f.get("meaning") or "", f.get("role_label") or ""]
+            for f in fields[:50]]
+    layers = [
+        {"layer": "ontology", "what": f"{name}, fields, and links"},
+    ]
+    if kg_bits:
+        layers.append({"layer": "knowledge graph", "what": f"{len(kg_bits)} related connection(s)"})
+    if related_metrics:
+        layers.append({"layer": "semantic",
+                       "what": f"{len(certified)} certified · {len(proposed)} proposed"})
+    layers.append({"layer": "context", "what": "assembled concept brief"})
+
+    return {
+        "ontology": ontology_id,
+        "version": view.get("version"),
+        "question": question,
+        "coverage": 1.0,
+        "things": [name],
+        "unknown_words": [],
+        "sql": None,
+        "rows": rows,
+        "columns": columns,
+        "row_count": len(rows),
+        "truncated": len(fields) > 50,
+        "fields_used": [],
+        "repaired": False,
+        "answerable": True,
+        "explanation": explanation,
+        "detail": f"Structured answer for {name}",
+        "confidence": "high",
+        "checks": [
+            _check("catalogue", True, f"Matched published concept {name}.", "info"),
+            _check("layers", True, "Ontology + graph + semantic + context signals.", "info"),
+        ],
+        "mode": "explain",
+        "note": "",
+        "records": [],
+        "metric": None,
+        "facts": [{"text": b, "source": "ontology", "citation": f"term:{term.get('key')}"}
+                  for b in (sections[0].get("bullets") or [])[:4]],
+        "sections": sections,
+        "layers_used": layers,
+        "thinking": [],
+        "answer_status": "answered",
+        "answer_source": "catalogue",
+        "offers": {"table": bool(rows), "sql": False, "chart": bool(isinstance(records, int) or rows)},
+        "headline": name,
+    }
 
 
 def _answer_metric_list(layer, ontology_id: str) -> dict:
@@ -387,6 +789,17 @@ def _answer_metric_list(layer, ontology_id: str) -> dict:
         "metric": None,
         "facts": facts,
         "layers_used": [{"layer": "semantic", "what": "certified and proposed metrics"}],
+        "thinking": [
+            {"title": "Understand the question",
+             "detail": "Asked for the semantic metric catalogue.", "status": "ok"},
+            {"title": "Match concepts",
+             "detail": "Listing certified / proposed metrics, not raw columns.", "status": "ok"},
+            {"title": "Gather layer evidence",
+             "detail": "semantic: certified and proposed metrics", "status": "ok"},
+            {"title": "Form the answer",
+             "detail": f"{len(certified)} certified · {len(proposed)} proposed.",
+             "status": "ok" if (certified or proposed) else "todo"},
+        ],
         "answer_status": "answered" if (certified or proposed) else "not_enough",
         "answer_source": "semantic",
     }
@@ -440,13 +853,27 @@ def _answer_metric_value(layer, ontology_id: str, question: str, max_rows: int) 
         "metric": metric,
         "facts": [],
         "layers_used": [{"layer": "semantic", "what": f"certified metric {hit['title']}"}],
+        "thinking": [
+            {"title": "Understand the question",
+             "detail": f"Matched certified metric {hit['title']}.", "status": "ok"},
+            {"title": "Match concepts",
+             "detail": hit["title"], "status": "ok"},
+            {"title": "Gather layer evidence",
+             "detail": f"semantic: certified metric {hit['title']}", "status": "ok"},
+            {"title": "Check live data",
+             "detail": (f"SQL ran · {len(rows):,} row(s)." if rows
+                        else "Metric resolved with no row table."),
+             "status": "ok" if rows else "warn"},
+            {"title": "Form the answer",
+             "detail": "Value from certified definition.", "status": "ok"},
+        ],
         "answer_status": "answered",
         "answer_source": "data",
     }
 
 
 def chat(layer, ontology_id: str, question: str, client=None, version: int | None = None,
-         max_rows: int = 50) -> dict:
+         max_rows: int = 50, *, user_key: str = "anonymous") -> dict:
     """Pointed, validated chat answer."""
     question = str(question or "").strip()
     if not question:
@@ -455,55 +882,47 @@ def chat(layer, ontology_id: str, question: str, client=None, version: int | Non
         raise ValueError("keep the question under 2,000 characters")
     max_rows = max(1, min(int(max_rows or 50), 500))
 
+    # Ontology overview / "N of N terms" / business brief (Ask about on counts).
+    # Must run before metric-list detection — Ask-about prompts also say "semantic metrics".
+    if _wants_terms_overview(question):
+        out = _answer_terms_overview(layer, ontology_id, question)
+        out["question"] = question
+        return out
+
+    # Single business-term brief (Ask about on a card) — before metric catalogue.
+    from ontology import simple as _simple
+    _view = _simple.view(layer.graph, ontology_id)
+    if _wants_term_brief(question, _view):
+        out = _answer_term_brief(layer, ontology_id, question)
+        out["question"] = question
+        return out
+
     # Semantic catalogue: "which certified metrics", "give me semantic metrics".
     if _wants_metric_list(question):
         out = _answer_metric_list(layer, ontology_id)
         out["question"] = question
+        out.setdefault("offers", {"table": bool(out.get("rows")), "sql": False, "chart": False})
+        out.setdefault("sections", [{
+            "title": "Semantic metrics",
+            "summary": out.get("explanation") or "",
+            "bullets": [f.get("text") for f in (out.get("facts") or []) if f.get("text")],
+        }])
         return out
 
     # A named certified metric value, when the question is clearly about one.
     metric_out = _answer_metric_value(layer, ontology_id, question, max_rows)
     if metric_out is not None:
+        metric_out.setdefault("offers", {
+            "table": bool(metric_out.get("rows")),
+            "sql": bool(metric_out.get("sql")),
+            "chart": bool(metric_out.get("rows")),
+        })
+        metric_out["thinking"] = []
         return metric_out
 
-    mode = onto_ask.intent(question)
-    if mode in ("rules", "explain"):
-        out = onto_ask.ask(layer, ontology_id, question, client=client,
-                           version=version, max_rows=max_rows)
-        out.setdefault("records", [])
-        out.setdefault("metric", None)
-        out.setdefault("facts", [])
-        out.setdefault("detail", "From the published ontology catalogue")
-        out.setdefault("confidence", "high" if out.get("answerable") else "low")
-        out.setdefault("layers_used", [{"layer": "ontology", "what": "catalogue and business rules"}])
-        out.setdefault("answer_status", "answered" if out.get("answerable") else "not_enough")
-        out.setdefault("answer_source", "catalogue")
-        checks = list(out.get("checks") or [])
-        checks.append(_check("catalogue", True, "Answered from ontology terms and rules.", "info"))
-        out["checks"] = checks
-        return out
-
-    try:
-        out = _from_context(layer, ontology_id, question, client=client, max_rows=max_rows)
-        # If context found nothing, still try a certified metric or the metric list.
-        if not out.get("answerable") or out.get("answer_source") == "none":
-            again = _answer_metric_value(layer, ontology_id, question, max_rows)
-            if again is not None:
-                return again
-            if any(w in question.lower() for w in ("metric", "kpi", "semantic", "symentic")):
-                listed = _answer_metric_list(layer, ontology_id)
-                listed["question"] = question
-                return listed
-        return out
-    except Exception:
-        out = onto_ask.ask(layer, ontology_id, question, client=client,
-                           version=version, max_rows=max_rows)
-        out.setdefault("records", [])
-        out.setdefault("metric", None)
-        out.setdefault("facts", [])
-        out.setdefault("detail", "From the ontology query path")
-        out.setdefault("confidence", "medium" if out.get("answerable") else "low")
-        out.setdefault("layers_used", [{"layer": "ontology", "what": "catalogue query"}])
-        out.setdefault("answer_status", "answered" if out.get("answerable") else "not_enough")
-        out.setdefault("answer_source", "catalogue")
-        return out
+    # Default: LangGraph multi-layer chatbot (ontology · KG · semantic · context).
+    from chatbot import answer as chatbot_answer
+    return chatbot_answer(
+        layer, ontology_id, question, client=client, version=version, max_rows=max_rows,
+        user_key=user_key or "anonymous",
+    )

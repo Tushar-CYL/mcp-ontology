@@ -288,13 +288,14 @@ def discover(schema: Schema, names: dict[str, str] | None = None) -> Ontology:
                         and c.name.lower() == src.key.lower())
             if c.name.lower() in declared or sole_key:
                 continue
-            ref = _referenced_table(schema, c.name)
+            # Strongest evidence first: a column carrying another table's
+            # exact (single-column) key name is a link - sales_order_line.
+            # order_id -> sales_order keyed by order_id, even when a
+            # purchase_order also "sounds like" an order. Only then the name
+            # heuristics. The build verifies either against the data.
+            ref = _table_keyed_by(visible, c.name, exclude=t.name)
             if ref is None:
-                # A column carrying another table's (single-column) key name
-                # is a link: sales_orders.KUNNR -> customers.KUNNR. The build
-                # verifies it against the data and drops it if it does not
-                # match.
-                ref = _table_keyed_by(visible, c.name, exclude=t.name)
+                ref = _referenced_table(schema, c.name, from_table=t.name)
             if ref is None or ref.name.lower() == t.name.lower():
                 continue
             target = onto.class_for_table(ref.name)
@@ -336,7 +337,7 @@ def _table_keyed_by(tables: list, column: str, exclude: str) -> Table | None:
     return found[0] if len(found) == 1 else None
 
 
-def _referenced_table(schema: Schema, column: str) -> Table | None:
+def _referenced_table(schema: Schema, column: str, from_table: str = "") -> Table | None:
     """Does this column name point at another table?
 
     `customer_id` -> customers. Matching on the stem rather than the whole
@@ -354,11 +355,21 @@ def _referenced_table(schema: Schema, column: str) -> Table | None:
             return t
     # Last resort: the stem is the TAIL of the core name. `customer_id`
     # against `ecommerce_customers`, which the exact match above misses.
-    for t in schema.tables:
-        core = singular(core_name(t.name))
-        if core.endswith("_" + singular(stem)) or singular(stem) == core:
-            return t
-    return None
+    # Several tables can fit (`order_id`: purchase_order, sales_order); an
+    # exact key-name match is tried before this, so this is the last resort.
+    tails = [t for t in schema.tables
+             if singular(core_name(t.name)).endswith("_" + singular(stem))
+             or singular(stem) == singular(core_name(t.name))]
+    if len(tails) > 1 and from_table:
+        # Several systems hold one (crm_segments, mkt_segments): prefer the one
+        # in the same system as the column's own table (crm_customer_profiles).
+        prefix = from_table.lower().split("_", 1)[0] + "_"
+        same = [t for t in tails if t.name.lower().startswith(prefix)]
+        if len(same) == 1:
+            return same[0]
+    # Otherwise the first, as before: the build checks every guessed link
+    # against the data and drops it if the values do not match.
+    return tails[0] if tails else None
 
 
 def _add_relation(onto, rel_names, taken_codes, src, target,

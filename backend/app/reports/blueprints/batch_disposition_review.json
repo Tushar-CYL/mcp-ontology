@@ -1,0 +1,7 @@
+{
+  "report_id": "batch_disposition_review",
+  "version": "1.0.0",
+  "title": "Batch disposition review",
+  "audience": "director",
+  "surface": "report"
+}

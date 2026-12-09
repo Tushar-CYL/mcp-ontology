@@ -27,7 +27,7 @@ export function Login() {
     setBusy(true)
     setError(null)
     try {
-      await api.login(password.trim())
+      await api.login(email.trim(), password.trim())
       writeSession(email.trim())
       navigate(destination, { replace: true })
     } catch (e) {

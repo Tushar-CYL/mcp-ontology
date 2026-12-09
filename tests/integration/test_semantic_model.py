@@ -228,14 +228,15 @@ def test_context_answers_from_the_certified_metric_without_ai_sql(tmp_path, monk
     assert {k: round(v, 4) for k, v in got.items()} == {k: round(v, 4) for k, v in want.items()}
 
 
-def test_ask_answers_from_the_certified_metric(tmp_path):
+def test_ontology_ask_does_not_use_certified_metrics(tmp_path):
+    """Ontology Ask stays on the ontology catalogue/SQL — Semantic metrics are separate."""
     from ontology import ask
     layer, oid, _ = _fresh(tmp_path)
     sem.decide(layer, oid, "revenue", "total_net_amount")
     w = Writer("{}")
     out = ask.ask(layer, oid, "total sales per customer segment", client=w)
-    assert out["certified_metric"]["metric"] == "total_net_amount" and w.calls == 0
-    assert out["columns"][0] == "customer_segment" and len(out["rows"]) == 2
+    assert "certified_metric" not in out
+    assert out.get("mode") in ("query", "explain")
 
 
 def test_a_metric_in_words_is_checked_before_it_is_proposed(tmp_path):

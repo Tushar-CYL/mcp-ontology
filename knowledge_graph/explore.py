@@ -1005,8 +1005,8 @@ def _copy(g, select: str, header: list[str], dest: Path) -> None:
 
 
 # ------------------------------------------------------- the graph picture
-SAMPLE_SEEDS = 5          # records the first picture starts from
-SAMPLE_PER_SEED = 8       # neighbours drawn per starting record
+SAMPLE_SEEDS = 12         # records the first picture starts from
+SAMPLE_PER_SEED = 12      # neighbours drawn per starting record
 EXPAND_LIMIT = 15         # neighbours added when a person expands a record
 
 
@@ -1036,25 +1036,26 @@ def _around(g, m: dict, set_name: str, key: str, limit: int, nodes: dict, edges:
 
 def sample(layer, ontology_id: str, seeds: int = SAMPLE_SEEDS,
            per_seed: int = SAMPLE_PER_SEED) -> dict:
-    """A first picture of the graph: a few real records from the most
-    connected thing, and what each is connected to."""
+    """A first picture of the graph: real records from every kind of thing,
+    each with its neighbours — one connected network, not a single seed type."""
     m = model(layer, ontology_id)
     g = layer.graph
     nodes: dict = {}
     edges: dict = {}
-    if m["sets"]:
-        degree: dict = {}
-        for link in m["links"]:
-            degree[link["child"]] = degree.get(link["child"], 0) + 1
-            degree[link["parent"]] = degree.get(link["parent"], 0) + 1
-        keyed = [x for x in m["sets"].values() if x["key"]]
-        if keyed:
-            seed = max(keyed, key=lambda x: (degree.get(x["member"], 0), -len(x["member"])))
-            for (key,) in g.sql(f"SELECT {_k(seed)} FROM {seed['ref']} WHERE {_k(seed)} IS NOT NULL"
-                                f" ORDER BY 1 LIMIT {int(seeds)}"):
-                _around(g, m, seed["member"], key, per_seed, nodes, edges)
+    keyed = [x for x in m["sets"].values() if x.get("key")]
+    # Spread seeds across kinds so the picture is one multi-colour network.
+    per_kind = max(2, int(seeds) // max(len(keyed), 1))
+    for seed in keyed:
+        try:
+            rows = g.sql(
+                f"SELECT {_k(seed)} FROM {seed['ref']} WHERE {_k(seed)} IS NOT NULL"
+                f" ORDER BY 1 LIMIT {per_kind}"
+            )
+        except Exception:
+            continue
+        for (key,) in rows:
+            _around(g, m, seed["member"], key, per_seed, nodes, edges)
     for source, q in m["graphs"].items():
-        # Start from well-connected entities, skipping type nodes ("person").
         for (key,) in g.sql(f"""
                 SELECT h FROM ({q['triples']}) GROUP BY h ORDER BY count(*) DESC, h
                 LIMIT {int(seeds)}"""):

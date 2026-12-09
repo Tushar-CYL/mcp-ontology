@@ -37,6 +37,8 @@ def api(tmp_path_factory):
         started = c.post("/api/onto/build", json={
             "name": "Base", "paths": [{"path": str(make_iot(root / "data")), "name": "iot"}]})
         assert _wait(c, started.json()["job_id"])["status"] == "done"
+        from tests.integration._publish import publish_via_api
+        publish_via_api(c, "base")            # built in the app = draft; make it live
         yield c
     onto_routes.ai_client = original
 
@@ -142,8 +144,10 @@ def test_parallel_builds_with_the_same_name_all_succeed(api):
     assert len(ids) == 5
 
 
-def test_parallel_edits_publish_distinct_versions(api):
-    before = api.get("/api/onto/base").json()["version"]
+def test_parallel_edits_all_land_in_one_consistent_draft(api):
+    """Edits inside the app change the draft, never the live version, and
+    sixteen at once must all succeed and leave one coherent working copy."""
+    live_before = api.get("/api/onto/base").json()["version"]
 
     def edit(i):
         return api.put("/api/onto/base/fields", json={"key": "iot.readings.battery_pct",
@@ -151,10 +155,10 @@ def test_parallel_edits_publish_distinct_versions(api):
     with cf.ThreadPoolExecutor(8) as pool:
         codes = [r.status_code for r in pool.map(edit, range(16))]
     assert codes == [200] * 16, codes
-    after = api.get("/api/onto/base").json()["version"]
-    assert after == before + 16
-    data = api.get("/api/onto/base/nexus").json()
-    assert data["ontology"]["version"] == after
+    assert api.get("/api/onto/base").json()["version"] == live_before   # live did not move
+    life = api.get("/api/onto/base/lifecycle").json()
+    assert life["status"] == "draft" and life["live_version"] == live_before
+    assert api.get("/api/onto/base/nexus").json()["ontology"]["version"] == live_before
 
 
 def test_deleting_during_a_rebuild_leaves_nothing_behind(api):

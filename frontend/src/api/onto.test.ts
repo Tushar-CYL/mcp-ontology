@@ -93,8 +93,8 @@ describe('simple ontology client', () => {
 
   it('posts the token on login', async () => {
     const calls = stubFetch({ ok: true, required: true })
-    await api.login('abc')
-    expect(calls[0]).toMatchObject({ method: 'POST', body: { token: 'abc' } })
+    await api.login('user@example.com', 'abc')
+    expect(calls[0]).toMatchObject({ method: 'POST', body: { email: 'user@example.com', token: 'abc' } })
     expect(calls[0].url).toMatch(/\/auth\/login$/)
   })
 

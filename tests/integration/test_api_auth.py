@@ -14,7 +14,9 @@ def test_open_by_default(tmp_path, monkeypatch):
     with TestClient(create_app(tmp_path / "g.duckdb", warm=False)) as c:
         assert c.get("/api/onto").status_code == 200
         assert c.get("/api/health").json()["auth"] == {"required": False}
-        assert c.post("/api/auth/login", json={"token": "anything"}).json() == {"ok": True, "required": False}
+        r = c.post("/api/auth/login", json={"token": "anything", "email": "a@example.com"})
+        assert r.json() == {"ok": True, "required": False, "email": "a@example.com"}
+        assert "strata_user" in r.cookies
 
 
 def test_token_required_when_configured(tmp_path, monkeypatch):
@@ -33,9 +35,9 @@ def test_token_required_when_configured(tmp_path, monkeypatch):
         assert c.get("/api/onto", headers={"Authorization": "Bearer beta-token"}).status_code == 200
         assert c.get("/api/onto", headers={"x-api-key": "alpha-token"}).status_code == 200
         assert c.get("/api/onto", headers={"Authorization": "Bearer nope"}).status_code == 401
-        assert c.post("/api/auth/login", json={"token": "wrong"}).status_code == 401
-        r = c.post("/api/auth/login", json={"token": "alpha-token"})
-        assert r.status_code == 200 and "strata_token" in r.cookies
+        assert c.post("/api/auth/login", json={"token": "wrong", "email": "a@example.com"}).status_code == 401
+        r = c.post("/api/auth/login", json={"token": "alpha-token", "email": "a@example.com"})
+        assert r.status_code == 200 and "strata_token" in r.cookies and "strata_user" in r.cookies
         assert c.get("/api/onto").status_code == 200           # the cookie carries it
         # A real action works with the cookie: load a source.
         r = c.post("/api/sources", json={"path": str(make_iot(tmp_path / "d")), "name": "iot"})

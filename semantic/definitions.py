@@ -192,6 +192,7 @@ def evaluate_definition(graph, name: str, source: str | None = None,
     result = {
         "metric": name,
         "source": definition["source"],
+        "status": definition["status"],
         "columns": columns,
         "rows": rows,
         "sql": sql,
@@ -302,42 +303,62 @@ def metric_health(graph, name: str, source: str | None = None) -> dict:
 def metric_insights(graph, name: str, source: str | None = None,
                     filters: dict | None = None,
                     time_from: str | None = None, time_to: str | None = None,
-                    group_by: str | None = None) -> dict:
-    """Trend, period comparison and contributor analysis in one response."""
+                    group_by: str | None = None, allow_draft: bool = False,
+                    grain: str | None = None) -> dict:
+    """Trend, period comparison and contributor analysis in one response.
+
+    ``grain`` picks the trend grain (day / week / month / quarter / year); when
+    omitted it is chosen from the span of the data. ``allow_draft`` lets a
+    not-yet-approved metric be previewed. When no time window is given, the
+    comparison is the latest month in the data against the one before it.
+    """
     definition = get_definition(graph, name, source)
     if definition is None:
         raise KeyError(f"no approved metric {name!r}")
-    current = evaluate_definition(
-        graph, name, source, filters=filters, time_from=time_from,
-        time_to=time_to, compare_previous=False)
-    comparison = evaluate_definition(
-        graph, name, source, filters=filters, time_from=time_from,
-        time_to=time_to, compare_previous=True)
-    trend_rows = []
-    if time_from and time_to and definition.get("time_column"):
+    if grain is not None and grain not in GRAINS:
+        raise ValueError(f"grain must be one of {', '.join(GRAINS)}")
+
+    first, last = metric_time_range(graph, definition)
+    span_days = None
+    if first and last:
         try:
-            cursor = date.fromisoformat(str(time_from)[:10]).replace(day=1)
-            end = date.fromisoformat(str(time_to)[:10])
-            while cursor < end:
-                nxt = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
-                point = evaluate_definition(
-                    graph, name, source, filters=filters,
-                    time_from=cursor.isoformat(), time_to=nxt.isoformat())
-                trend_rows.append({
-                    "period": cursor.isoformat(),
-                    "value": point["rows"][0][0] if point["rows"] else None,
-                })
-                cursor = nxt
+            span_days = (date.fromisoformat(str(last)[:10])
+                         - date.fromisoformat(str(first)[:10])).days
+        except ValueError:
+            span_days = None
+    resolved_grain = grain or (auto_grain(span_days) if span_days is not None else "month")
+
+    # The comparison window: the one asked for, else the latest month in the
+    # data, so a period-less call still reports "this month vs last".
+    cmp_from, cmp_to = time_from, time_to
+    if not (cmp_from and cmp_to) and last:
+        try:
+            last_day = date.fromisoformat(str(last)[:10])
+            cmp_from = last_day.replace(day=1).isoformat()
+            cmp_to = (last_day.replace(day=28) + timedelta(days=4)).replace(day=1).isoformat()
         except ValueError:
             pass
+
+    current = evaluate_definition(
+        graph, name, source, filters=filters, time_from=cmp_from,
+        time_to=cmp_to, compare_previous=False, allow_draft=allow_draft)
+    comparison = evaluate_definition(
+        graph, name, source, filters=filters, time_from=cmp_from,
+        time_to=cmp_to, compare_previous=True, allow_draft=allow_draft)
+    # Trend over the data's own history at the chosen grain (one scan), capped
+    # at the caller's upper bound when they gave one.
+    trend_rows = metric_trend(graph, definition, filters=filters,
+                              time_to=time_to, grain=resolved_grain)
     contributors = []
     dimension = group_by or next(
         (dim for dim in (definition.get("dimensions") or [])
-         if dim in ("segment", "region", "category", "channel")), None)
+         if dim in ("segment", "region", "category", "channel")),
+        (definition.get("dimensions") or [None])[0])
     if dimension:
         grouped = evaluate_definition(
             graph, name, source, filters=filters, group_by=dimension,
-            time_from=time_from, time_to=time_to, compare_previous=True)
+            time_from=cmp_from, time_to=cmp_to, compare_previous=True,
+            allow_draft=allow_draft)
         prior_map = {}
         if grouped.get("prior_rows"):
             for row in grouped["prior_rows"]:
@@ -362,7 +383,10 @@ def metric_insights(graph, name: str, source: str | None = None,
     return {"metric": name, "definition": definition,
             "current": current, "comparison": comparison,
             "trend": trend_rows, "contributors": contributors,
-            "dimension": dimension, "generated_at": _now()}
+            "dimension": dimension, "grain": resolved_grain,
+            "time_range": {"min": str(first) if first else None,
+                           "max": str(last) if last else None},
+            "generated_at": _now()}
 
 
 def seed_metric_catalog(graph, schema, onto, source: str,

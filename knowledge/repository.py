@@ -59,7 +59,8 @@ def _key(text: str) -> str:
 class Repository:
     """A loaded reference repository, with lookups by id, term and subdomain."""
 
-    def __init__(self, meta: dict, concepts: list[Concept]):
+    def __init__(self, meta: dict, concepts: list[Concept], name: str = ""):
+        self.name = name
         self.domain = meta.get("domain", "")
         self.function = meta.get("function", "")
         self.subdomain = meta.get("subdomain", "")
@@ -118,6 +119,25 @@ class Repository:
 def _read(name: str) -> Repository:
     path = _DATA / f"{name}.json"
     if not path.exists():
+        from knowledge import chains
+        if name in chains.INDUSTRIES:
+            meta, raw_concepts = chains.domain_seed(name)
+            concepts = [
+                Concept(
+                    id=c["id"], term=c["term"],
+                    synonyms=tuple(c.get("synonyms", [])),
+                    definition=c.get("definition", ""),
+                    relationships=tuple(c.get("relationships", [])),
+                    owner=c.get("owner", ""),
+                    source=meta.get("source", "standard"),
+                    status="approved",
+                    domain=meta.get("domain", ""),
+                    function=meta.get("function", ""),
+                    subdomain=meta.get("subdomain", ""),
+                )
+                for c in raw_concepts
+            ]
+            return Repository(meta, concepts, name=name)
         raise FileNotFoundError(f"no reference repository {name!r} ({path})")
     raw = json.loads(path.read_text(encoding="utf-8"))
     meta = {k: raw.get(k) for k in ("domain", "function", "subdomain", "version",
@@ -136,15 +156,23 @@ def _read(name: str) -> Repository:
         )
         for c in raw.get("concepts", [])
     ]
-    return Repository(meta, concepts)
+    return Repository(meta, concepts, name=name)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def load(name: str = DEFAULT) -> Repository:
     """Load (and cache) a reference repository by name."""
     return _read(name)
 
 
 def available() -> list[str]:
-    """The repositories that ship with the platform."""
-    return sorted(p.stem for p in _DATA.glob("*.json"))
+    """The repositories that ship with the platform.
+
+    Process files (``*_process.json``) are the activity seed for a domain
+    repository, not repositories of their own. The three value chains live in
+    :mod:`knowledge.chains` and are listed even though they have no JSON file.
+    """
+    from knowledge import chains
+    names = {p.stem for p in _DATA.glob("*.json") if not p.stem.endswith("_process")}
+    names.update(chains.INDUSTRIES)
+    return sorted(names)

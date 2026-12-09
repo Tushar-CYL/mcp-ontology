@@ -127,7 +127,7 @@ def state(graph, ontology_id: str) -> dict:
     for item in every:
         c = counts.setdefault(item["kind"], {"proposed": 0, "approved": 0, "rejected": 0})
         c[item["status"]] = c.get(item["status"], 0) + 1
-    versions = reg.versions(graph, ontology_id)
+    versions = reg.published_versions(graph, ontology_id)
     steps = []
     for step in STEPS:
         kinds = step["kinds"]

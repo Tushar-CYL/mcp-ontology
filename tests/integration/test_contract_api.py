@@ -28,6 +28,9 @@ def _build(api, body):
     assert r.status_code == 202, r.text
     job = _wait(api, r.json()["job_id"])
     assert job["status"] == "done", job
+    # Built in the app it is a draft; agents read what a person has published.
+    from tests.integration._publish import publish_via_api
+    publish_via_api(api, job["result"]["ontology"])
     return job["result"]["ontology"]
 
 

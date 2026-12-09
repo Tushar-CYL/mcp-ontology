@@ -27,7 +27,7 @@ KINDS = ("profile", "concept", "member", "property", "mapping", "relationship",
          "rule", "action", "contract", "drift", "finding",
          # The simple flow: plain meanings (AI, metadata or a person), the
          # context notes people add, and imported metadata files.
-         "meaning", "note", "metadata", "customer_term",
+         "meaning", "note", "metadata", "customer_term", "customer_process",
          # The semantic layer: metric facts, settled business words, and
          # questions a person verified (re-checked after every rebuild).
          "metric", "decision", "verified")
@@ -67,13 +67,118 @@ def ensure(graph) -> None:
     with graph.lock:
         for statement in _SCHEMA:
             graph.con.execute(statement)
+        _ensure_owner_email(graph)
+        _ensure_lifecycle(graph)
     graph._registry_ready = True
+
+
+# Lifecycle of an ontology (see ontology/lifecycle.py): its working copy is a
+# draft until a person certifies it; only then can it be published. Columns are
+# added to existing databases the same safe way as owner_email.
+_LIFECYCLE_COLUMNS = (
+    ("eo_ontologies", "status", "TEXT"),
+    ("eo_ontologies", "assigned_to", "TEXT"),
+    ("eo_ontologies", "submitted_by", "TEXT"),
+    ("eo_ontologies", "submitted_at", "TEXT"),
+    ("eo_ontologies", "review_note", "TEXT"),
+    ("eo_ontologies", "certified_by", "TEXT"),
+    ("eo_ontologies", "certified_at", "TEXT"),
+    ("eo_ontologies", "certify_note", "TEXT"),
+    ("eo_ontologies", "cert_mode", "TEXT"),
+    ("eo_ontologies", "live_version", "INTEGER"),
+    ("eo_ontologies", "cert_hash", "TEXT"),
+    ("eo_ontologies", "refresh_every_hours", "INTEGER"),
+    ("eo_ontologies", "refresh_policy", "TEXT"),
+    ("eo_ontologies", "last_check_at", "TEXT"),
+    ("eo_ontologies", "last_refresh_at", "TEXT"),
+    ("eo_ontologies", "last_refresh_result", "TEXT"),
+    ("eo_versions", "state", "TEXT"),
+    ("eo_versions", "meta", "TEXT"),
+)
+
+
+def _ensure_lifecycle(graph) -> None:
+    have: dict[str, set] = {}
+    for table, column, ddl in _LIFECYCLE_COLUMNS:
+        if table not in have:
+            have[table] = {str(r[1]).lower() for r in graph.con.execute(
+                f"PRAGMA table_info('{table}')").fetchall()}
+        if column not in have[table]:
+            graph.con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    # Everything published before the lifecycle existed stays live: its
+    # versions are "published", the ontology is "published" at its latest
+    # version, and the record says it predates certification.
+    graph.con.execute("UPDATE eo_versions SET state = 'published' WHERE state IS NULL")
+    graph.con.execute(
+        "UPDATE eo_ontologies SET status = 'published', cert_mode = 'legacy',"
+        " live_version = (SELECT max(version) FROM eo_versions v WHERE v.ontology_id = eo_ontologies.id)"
+        " WHERE status IS NULL AND EXISTS"
+        " (SELECT 1 FROM eo_versions v WHERE v.ontology_id = eo_ontologies.id)")
+    graph.con.execute("UPDATE eo_ontologies SET status = 'draft' WHERE status IS NULL")
+
+
+def _ensure_owner_email(graph) -> None:
+    """Per-account isolation: each ontology belongs to the signed-in email."""
+    cols = {str(r[1]).lower() for r in graph.con.execute(
+        "PRAGMA table_info('eo_ontologies')").fetchall()}
+    if "owner_email" not in cols:
+        graph.con.execute("ALTER TABLE eo_ontologies ADD COLUMN owner_email TEXT")
+
+
+def _norm_email(email: str | None) -> str:
+    return (email or "").strip().lower()
+
+
+def owner_of(graph, ontology_id: str) -> str:
+    ensure(graph)
+    row = graph.sql("SELECT owner_email FROM eo_ontologies WHERE id = ?", [ontology_id])
+    if not row:
+        raise KeyError(f"no ontology {ontology_id!r}")
+    return _norm_email(row[0][0])
+
+
+def claim_orphans(graph, email: str) -> int:
+    """Assign unowned (pre-isolation) ontologies to this account once."""
+    email = _norm_email(email)
+    if not email:
+        return 0
+    ensure(graph)
+    with graph.lock:
+        before = graph.con.execute(
+            "SELECT count(*) FROM eo_ontologies"
+            " WHERE owner_email IS NULL OR trim(owner_email) = ''").fetchone()[0]
+        if not before:
+            return 0
+        graph.con.execute(
+            "UPDATE eo_ontologies SET owner_email = ?"
+            " WHERE owner_email IS NULL OR trim(owner_email) = ''",
+            [email])
+        return int(before)
+
+
+def require_access(graph, ontology_id: str, email: str | None) -> None:
+    """Hide other accounts' ontologies (404, not 403 — don't leak ids)."""
+    email = _norm_email(email)
+    if not email:
+        get(graph, ontology_id)
+        return
+    owner = owner_of(graph, ontology_id)
+    if owner and owner != email and not has_role(graph, ontology_id, email):
+        raise KeyError(f"no ontology {ontology_id!r}")
+    if not owner:
+        # Legacy row: claim for the signed-in account on first touch.
+        with graph.lock:
+            graph.con.execute(
+                "UPDATE eo_ontologies SET owner_email = ? WHERE id = ?"
+                " AND (owner_email IS NULL OR trim(owner_email) = '')",
+                [email, ontology_id])
 
 
 # -------------------------------------------------------------- ontologies
 def create(graph, ontology_id: str, name: str, problem: str = "",
            domain: str = "", questions: list[str] | None = None,
-           sources: list[dict] | None = None) -> dict:
+           sources: list[dict] | None = None,
+           owner_email: str | None = None) -> dict:
     """Start an ontology from the intake: the problem, the domain, the
     questions that matter, and each source's role, owner and cadence."""
     ensure(graph)
@@ -94,25 +199,28 @@ def create(graph, ontology_id: str, name: str, problem: str = "",
         if cadence < 1:
             raise ValueError("cadence_days must be at least 1")
         cleaned.append((sid, role, str(src.get("owner_team") or ""), cadence, i))
+    owner = _norm_email(owner_email)
     with graph.lock:
         graph.con.execute(
-            "INSERT INTO eo_ontologies VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO eo_ontologies (id, name, problem, domain, questions, created_at, owner_email)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
             [ontology_id, name, problem, domain,
-             json.dumps(list(questions or [])), _now()])
-        for sid, role, owner, cadence, pos in cleaned:
+             json.dumps(list(questions or [])), _now(), owner or None])
+        for sid, role, owner_team, cadence, pos in cleaned:
             graph.con.execute(
                 "INSERT INTO eo_sources VALUES (?, ?, ?, ?, ?, ?)",
-                [ontology_id, sid, role, owner, cadence, pos])
+                [ontology_id, sid, role, owner_team, cadence, pos])
     return get(graph, ontology_id)
 
 
 def get(graph, ontology_id: str) -> dict:
     ensure(graph)
-    rows = graph.sql("SELECT id, name, problem, domain, questions, created_at"
+    rows = graph.sql("SELECT id, name, problem, domain, questions, created_at, owner_email,"
+                     " status, assigned_to, live_version"
                      " FROM eo_ontologies WHERE id = ?", [ontology_id])
     if not rows:
         raise KeyError(f"no ontology {ontology_id!r}")
-    oid, name, problem, domain, questions, created = rows[0]
+    oid, name, problem, domain, questions, created, owner_email, status, assigned, live = rows[0]
     sources = [{"source_id": r[0], "role": r[1], "owner_team": r[2],
                 "cadence_days": int(r[3])}
                for r in graph.sql(
@@ -120,6 +228,9 @@ def get(graph, ontology_id: str) -> dict:
                    " WHERE ontology_id = ? ORDER BY position", [oid])]
     return {"id": oid, "name": name, "problem": problem, "domain": domain,
             "questions": json.loads(questions or "[]"), "created_at": created,
+            "owner_email": _norm_email(owner_email),
+            "status": status or "draft", "assigned_to": assigned or "",
+            "live_version": live,
             "sources": sources}
 
 
@@ -152,10 +263,21 @@ def delete_ontology(graph, ontology_id: str) -> None:
             pass
 
 
-def list_ontologies(graph) -> list[dict]:
+def list_ontologies(graph, owner_email: str | None = None) -> list[dict]:
+    """All ontologies, or only those belonging to ``owner_email`` when set."""
     ensure(graph)
-    return [get(graph, r[0]) for r in
-            graph.sql("SELECT id FROM eo_ontologies ORDER BY created_at, id")]
+    email = _norm_email(owner_email)
+    if email:
+        claim_orphans(graph, email)
+        # Owned by this account, or shared with it (a reviewer assigned a role).
+        ids = [r[0] for r in graph.sql(
+            "SELECT id FROM eo_ontologies WHERE lower(trim(coalesce(owner_email, ''))) = ?"
+            " OR id IN (SELECT ontology_id FROM eo_roles WHERE lower(trim(user_name)) = ?)"
+            " ORDER BY created_at, id", [email, email])]
+    else:
+        ids = [r[0] for r in graph.sql(
+            "SELECT id FROM eo_ontologies ORDER BY created_at, id")]
+    return [get(graph, oid) for oid in ids]
 
 
 # ------------------------------------------------------------------- items
@@ -272,6 +394,16 @@ def roles(graph, ontology_id: str) -> list[dict]:
         [ontology_id])]
 
 
+def has_role(graph, ontology_id: str, email: str | None) -> bool:
+    """Was this account given a role on the ontology (e.g. as its reviewer)?"""
+    email = _norm_email(email)
+    if not email:
+        return False
+    return bool(graph.one(
+        "SELECT count(*) FROM eo_roles WHERE ontology_id = ?"
+        " AND lower(trim(user_name)) = ?", [ontology_id, email]))
+
+
 def _require_approver(graph, ontology_id: str, user: str) -> None:
     """Until anyone is granted a role, the first steward bootstraps the
     ontology; after that only approvers decide and publish."""
@@ -331,50 +463,111 @@ def audit(graph, ontology_id: str) -> list[dict]:
 
 
 # --------------------------------------------------------------- versions
-def publish(graph, ontology_id: str, by: str, notes: str = "") -> dict:
-    """Freeze every approved item as the next version."""
-    _require_approver(graph, ontology_id, by)
+def publish(graph, ontology_id: str, by: str, notes: str = "",
+            state: str = "published", meta: dict | None = None) -> dict:
+    """Freeze every approved item as the next version.
+
+    ``state`` is "published" (live: agents, MCP and the repository read it) or
+    "draft" (a working snapshot a build makes: the creator and reviewer can
+    read it, agents cannot). ``meta`` is what the version also freezes: the
+    sources' build signatures, who certified it, what changed."""
+    if state not in ("published", "draft"):
+        raise ValueError("a version is either published or draft")
+    if state == "published":          # a draft snapshot is only working state
+        _require_approver(graph, ontology_id, by)
     # Snapshot, number and insert under one hold of the (re-entrant) lock:
     # two edits publishing at the same moment must get distinct versions.
     with graph.lock:
         approved = items(graph, ontology_id, status="approved")
         if not approved:
             raise ValueError("nothing is approved yet; approve items before publishing")
-        number = int(graph.one("SELECT coalesce(max(version), 0) + 1 FROM eo_versions"
-                               " WHERE ontology_id = ?", [ontology_id]))
+        if state == "draft":
+            # The working snapshot has a reserved slot (0) and is replaced each
+            # time, so published versions count 1, 2, 3 ... with no gaps.
+            number = 0
+            graph.con.execute("DELETE FROM eo_versions WHERE ontology_id = ? AND version = 0",
+                              [ontology_id])
+        else:
+            number = int(graph.one("SELECT coalesce(max(version), 0) + 1 FROM eo_versions"
+                                   " WHERE ontology_id = ? AND version > 0", [ontology_id]))
         snapshot = [{k: i[k] for k in ("kind", "key", "payload", "confidence",
                                        "evidence", "owner")} for i in approved]
-        graph.con.execute("INSERT INTO eo_versions VALUES (?, ?, ?, ?, ?, ?)",
-                          [ontology_id, number, _now(), by, notes,
-                           json.dumps(snapshot, default=str)])
-    _audit(graph, ontology_id, "version", str(number), "published", by, notes)
-    return version(graph, ontology_id, number)
+        graph.con.execute(
+            "INSERT INTO eo_versions (ontology_id, version, published_at, by_user, notes,"
+            " snapshot, state, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [ontology_id, number, _now(), by, notes,
+             json.dumps(snapshot, default=str), state,
+             json.dumps(meta, default=str) if meta else None])
+    if state == "published":
+        # Whoever publishes (the lifecycle, or code that publishes directly),
+        # the ontology now records that this version is the live one.
+        with graph.lock:
+            graph.con.execute(
+                "UPDATE eo_ontologies SET status = 'published', live_version = ?,"
+                " cert_mode = coalesce(cert_mode, 'auto') WHERE id = ?",
+                [number, ontology_id])
+    _audit(graph, ontology_id, "version", str(number),
+           "published" if state == "published" else "snapshot", by, notes)
+    return version(graph, ontology_id, number, allow_draft=True)
 
 
-def versions(graph, ontology_id: str) -> list[dict]:
+def versions(graph, ontology_id: str, include_draft: bool = False) -> list[dict]:
+    """The published versions, oldest first (and the working draft snapshot,
+    marked state="draft" and numbered 0, only when asked for)."""
     ensure(graph)
-    return [{"version": r[0], "published_at": r[1], "by": r[2], "notes": r[3]}
-            for r in graph.sql("SELECT version, published_at, by_user, notes"
-                               " FROM eo_versions WHERE ontology_id = ?"
-                               " ORDER BY version", [ontology_id])]
+    out = [{"version": r[0], "published_at": r[1], "by": r[2], "notes": r[3],
+            "state": r[4] or "published"}
+           for r in graph.sql("SELECT version, published_at, by_user, notes, state"
+                              " FROM eo_versions WHERE ontology_id = ?"
+                              " ORDER BY version", [ontology_id])]
+    return out if include_draft else [v for v in out if v["state"] != "draft"]
 
 
-def version(graph, ontology_id: str, number: int | None = None) -> dict:
-    """One published version (the latest when no number is given)."""
+def published_versions(graph, ontology_id: str) -> list[dict]:
+    """Only the live versions: what agents, MCP and the repository may use."""
+    return versions(graph, ontology_id)
+
+
+def version(graph, ontology_id: str, number: int | None = None,
+            allow_draft: bool = False) -> dict:
+    """One version. With no number: the latest PUBLISHED one (an ontology that
+    was only ever a draft has none, and agents are told so). The working draft
+    (slot 0) is never reachable by number: only the owner's own tools ask for it
+    explicitly with ``allow_draft``."""
     ensure(graph)
     if number is None:
         number = graph.one("SELECT max(version) FROM eo_versions"
-                           " WHERE ontology_id = ?", [ontology_id])
+                           " WHERE ontology_id = ? AND coalesce(state, 'published') = 'published'",
+                           [ontology_id])
         if number is None:
-            raise KeyError(f"ontology {ontology_id!r} has no published version")
-    rows = graph.sql("SELECT version, published_at, by_user, notes, snapshot"
+            raise KeyError(f"ontology {ontology_id!r} has no published version "
+                           "(it is still a draft: certify and publish it first)")
+    rows = graph.sql("SELECT version, published_at, by_user, notes, snapshot, state, meta"
                      " FROM eo_versions WHERE ontology_id = ? AND version = ?",
                      [ontology_id, int(number)])
     if not rows:
         raise KeyError(f"no version {number} of ontology {ontology_id!r}")
-    v, at, by, notes, snap = rows[0]
+    v, at, by, notes, snap, state, meta = rows[0]
+    if (state or "published") == "draft" and not allow_draft:
+        raise KeyError(f"no version {number} of ontology {ontology_id!r}")
     return {"ontology_id": ontology_id, "version": v, "published_at": at,
-            "by": by, "notes": notes, "items": json.loads(snap)}
+            "by": by, "notes": notes, "items": json.loads(snap),
+            "state": state or "published", "meta": json.loads(meta) if meta else {}}
+
+
+def latest_snapshot(graph, ontology_id: str) -> dict:
+    """The newest snapshot of any state: the working copy a creator or reviewer
+    explores (Ask, the map), as opposed to the published one agents read."""
+    ensure(graph)
+    # The working draft (slot 0) when there is one, else the latest published.
+    number = graph.one("SELECT version FROM eo_versions WHERE ontology_id = ? AND version = 0",
+                       [ontology_id])
+    if number is None:
+        number = graph.one("SELECT max(version) FROM eo_versions WHERE ontology_id = ?",
+                           [ontology_id])
+    if number is None:
+        raise KeyError(f"ontology {ontology_id!r} has no snapshot yet")
+    return version(graph, ontology_id, int(number), allow_draft=True)
 
 
 def diff(graph, ontology_id: str, a: int, b: int) -> dict:

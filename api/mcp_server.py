@@ -6,7 +6,7 @@ context behind a question: the ontology, the approved metric, the measured
 change and the cited evidence.
 
 Tools are grouped by the four layers (each description starts with its layer
-tag) and follow the NVIDIA auto-ontology pattern:
+tag) and follow a small read-only agent pattern:
 
 * a small, curated, read-only list; the one exception, `propose_change`,
   only files a proposal that a person must approve;
@@ -139,15 +139,23 @@ TOOLS = [
           "item counts and the version history.",
           dict(_ONTOLOGY)),
     _tool("Ontology", "ask_question",
-          "Answer a business question from the published ontology: the relevant "
-          "things are picked, the AI writes ONE read-only SQL query from them, it is "
-          "checked (read-only, known tables, no personal data, compiles) and run with "
-          "row and time limits. Returns rows, the SQL, the fields used with their "
-          "data check, coverage of the question, and the ontology version. Every "
-          "value comes from running the SQL, never from the model.",
+          "BEST entry for agents: answer a business question from the published "
+          "ontology. Prefers certified terms, data-proved joins, certified SQL "
+          "attributes under terms, and process uses/produces context. Writes ONE "
+          "read-only SQL query, checks it (read-only, known tables, no personal data, "
+          "compiles) and runs it with row/time limits. Every value comes from SQL.",
           {"question": {"type": "string"},
            "max_rows": {"type": "integer", "minimum": 1, "maximum": 500},
            **_ONTOLOGY}, ["question"]),
+    _tool("Ontology", "list_sql_attributes",
+          "SQL measures attached to ontology terms (draft or certified).",
+          {"thing": {"type": "string"}, **_ONTOLOGY}),
+    _tool("Ontology", "list_process_edges",
+          "Typed Process↔Data edges: which activity uses or produces each term.",
+          {"thing": {"type": "string"}, **_ONTOLOGY}),
+    _tool("Ontology", "list_certified_terms",
+          "Terms a person certified for agent use (name, description, process stage).",
+          dict(_ONTOLOGY)),
     # ------------------------------------------------------------ graph
     _tool("Graph", "find_entity",
           "Find records in the knowledge graph of the published ontology by id or "
@@ -183,11 +191,33 @@ TOOLS = [
           "The context for one question, built the ontology way: the question's words "
           "linked to records, things and fields; only proven links followed (2 steps); "
           "facts gathered with a citation each, failed checks quarantined, packed to a "
-          "size budget. Returns the numbered facts, the path followed, what was not "
-          "looked at, and the ontology version. Answer from these facts only and cite them.",
+          "size budget. Pass `seed_facts` or `node_id` from the context graph when the "
+          "user clicked a node — those measured facts answer count/period questions. "
+          "Returns the numbered facts, the path followed, what was not looked at, and "
+          "the ontology version. Answer from these facts only and cite them.",
           {"question": {"type": "string"},
-           "budget_chars": {"type": "integer", "minimum": 200, "maximum": 8000}, **_ONTOLOGY},
+           "budget_chars": {"type": "integer", "minimum": 200, "maximum": 8000},
+           "node_id": {"type": "string",
+                       "description": "context-graph node id; loads its measured seed facts"},
+           "seed_facts": {"type": "array",
+                          "items": {"type": "object",
+                                    "properties": {
+                                        "text": {"type": "string"},
+                                        "kind": {"type": "string"},
+                                        "source": {"type": "string"},
+                                        "citation": {"type": "string"}},
+                                    "required": ["text"]},
+                          "description": "measured facts from a context-graph node click"},
+           **_ONTOLOGY},
           ["question"]),
+    _tool("Context", "ask_context_node",
+          "Answer from one context-graph node. Uses the node's measured seed facts "
+          "(record counts, period totals, proved links) so graph-click questions "
+          "return a real answer instead of 'not enough context'.",
+          {"node_id": {"type": "string"},
+           "budget_chars": {"type": "integer", "minimum": 200, "maximum": 8000},
+           **_ONTOLOGY},
+          ["node_id"]),
     _tool("Graph", "graph_neighbours",
           "What one entity is linked to, with edge provenance.",
           {"class": {"type": "string"}, "key": {"type": "string"},
@@ -532,11 +562,17 @@ def _explain_citation(layer, args, scope):
 # ------------------------------------------------- enterprise ontology
 def _ontology(layer, args, scope) -> tuple[str, int | None]:
     """Pick the ontology for a call and enforce the agent's source scope."""
+    from ontology import lifecycle
     from ontology import registry as reg
     ontologies = reg.list_ontologies(layer.graph)
     oid = args.get("ontology")
+    pinned = None
+    if oid:
+        # An agent refers to a published ontology by its unique id: "pharma"
+        # (the live version) or "pharma@v3" (that exact version).
+        oid, pinned = lifecycle.parse_ref(oid)
     if not oid:
-        published = [o["id"] for o in ontologies if reg.versions(layer.graph, o["id"])]
+        published = [o["id"] for o in ontologies if reg.published_versions(layer.graph, o["id"])]
         if len(published) == 1:
             oid = published[0]
         elif len(ontologies) == 1:
@@ -554,7 +590,14 @@ def _ontology(layer, args, scope) -> tuple[str, int | None]:
         if not allowed & {s["source_id"] for s in onto["sources"]}:
             raise Forbidden(f"forbidden: ontology {oid!r} covers no source in this "
                             f"agent's scope ({', '.join(sorted(allowed)) or 'none'})")
-    version = args.get("version")
+    live = [v["version"] for v in reg.published_versions(layer.graph, oid)]
+    if not live:
+        raise ValueError(f"ontology {oid!r} is not published yet: it is still a draft. "
+                         "A person must certify and publish it before agents can use it.")
+    version = args.get("version") or pinned
+    if version and int(version) not in live:
+        raise ValueError(f"version {version} of {oid!r} is not published "
+                         f"(published: {', '.join('v%d' % n for n in live)})")
     return oid, int(version) if version else None
 
 
@@ -654,8 +697,59 @@ def _ask_client():
 def _ask_question(layer, args, scope):
     from ontology import ask
     oid, version = _ontology(layer, args, scope)
-    return ask.ask(layer, oid, str(args.get("question") or ""), client=_ask_client(),
-                   version=version, max_rows=int(args.get("max_rows") or ask.MAX_ROWS))
+    out = ask.ask(layer, oid, str(args.get("question") or ""), client=_ask_client(),
+                  version=version, max_rows=int(args.get("max_rows") or ask.MAX_ROWS))
+    # Enrich agent responses with certify / process / SQL-attr hints.
+    view = __import__("ontology.simple", fromlist=["simple"]).simple.view(
+        layer.graph, oid, version=version, published=True)
+    by_name = {t["name"]: t for t in view.get("things") or []}
+    used = []
+    for name in out.get("things") or []:
+        t = by_name.get(name) or {}
+        used.append({
+            "name": name, "certified": bool(t.get("certified")),
+            "process_stage": t.get("process_stage"),
+            "process_edges": t.get("process_edges") or [],
+        })
+    calcs = [c for c in (view.get("calculations") or [])
+             if c.get("thing") in (out.get("things") or []) and c.get("source") == "term"]
+    return {**out, "terms_used": used, "sql_attributes": calcs,
+            "process_links": [p for p in (view.get("process_links") or [])
+                              if p.get("thing") in (out.get("things") or [])],
+            "note": (out.get("note") or "") + (
+                " Prefer certified terms and certified SQL attributes when present."
+                if any(u.get("certified") for u in used) or any(
+                    c.get("status") == "certified" for c in calcs) else "")}
+
+
+def _list_sql_attributes(layer, args, scope):
+    from ontology import term_attrs as ta
+    oid, _ = _ontology(layer, args, scope)
+    return {"ontology": oid, "items": ta.list_sql_attrs(
+        layer.graph, oid, concept=args.get("thing") or None)}
+
+
+def _list_process_edges(layer, args, scope):
+    from ontology import simple
+    oid, version = _ontology(layer, args, scope)
+    view = simple.view(layer.graph, oid, version=version, published=True)
+    thing = (args.get("thing") or "").strip()
+    edges = view.get("process_links") or []
+    if thing:
+        edges = [e for e in edges if e.get("thing") == thing or e.get("thing_key") == thing]
+    return {"ontology": oid, "edges": edges}
+
+
+def _list_certified_terms(layer, args, scope):
+    from ontology import simple
+    oid, version = _ontology(layer, args, scope)
+    view = simple.view(layer.graph, oid, version=version, published=True)
+    terms = [{"key": t["key"], "name": t["name"], "description": t["description"],
+              "certified_by": t.get("certified_by"), "certified_at": t.get("certified_at"),
+              "process_stage": t.get("process_stage"),
+              "process_edges": t.get("process_edges") or []}
+             for t in view.get("things") or [] if t.get("certified")]
+    return {"ontology": oid, "terms": terms}
 
 
 def _graph_set_allowed(layer, oid: str, set_name: str, scope) -> None:
@@ -741,11 +835,31 @@ def _get_business_metric(layer, args, scope):
             "drift": sem.drift(layer, oid, name)}
 
 
+def _context_seeds(layer, oid, args):
+    """Measured facts from an explicit list or a context-graph node click."""
+    seeds = list(args.get("seed_facts") or [])
+    node_id = str(args.get("node_id") or "").strip()
+    node = None
+    if node_id and not seeds:
+        from context.graph_overview import overview as ctx_overview
+        graph = ctx_overview(layer, oid)
+        node = next((n for n in graph["nodes"] if n["id"] == node_id), None)
+        if node is None:
+            raise KeyError(f"context node {node_id!r} not found")
+        seeds = list(node.get("seed_facts") or [])
+    return seeds, node
+
+
 def _context_for_question(layer, args, scope):
     from context import engine as ctx
     oid, _ = _ontology(layer, args, scope)
-    out = ctx.build(layer, oid, str(args.get("question") or ""),
-                    budget_chars=int(args.get("budget_chars") or ctx.BUDGET), client=None)
+    seeds, node = _context_seeds(layer, oid, args)
+    question = str(args.get("question") or "").strip()
+    if not question and node is not None:
+        question = node.get("question") or f"Explain {node.get('label')}"
+    out = ctx.build(layer, oid, question,
+                    budget_chars=int(args.get("budget_chars") or ctx.BUDGET), client=None,
+                    seed_facts=seeds)
     if scope is not None:
         allowed = set(scope.get("sources") or [])
         for r in out["steps"]["understand"]["records"]:
@@ -753,15 +867,43 @@ def _context_for_question(layer, args, scope):
             if source not in allowed:
                 raise Forbidden(f"forbidden: {r['set']!r} is outside this agent's sources")
     f = out["steps"]["facts"]
-    return {"ontology": out["ontology"], "data_as_of": out["data_as_of"],
-            "question": out["question"], "context": out["context"], "facts": f["kept"],
-            "dropped": len(f["dropped"]), "quarantined": f["quarantined"],
-            "linked": {k: out["steps"]["understand"][k] for k in ("records", "things", "fields",
-                                                                  "unknown", "ambiguous")},
-            "path": out["steps"]["follow"]["walks"], "joins": out["steps"]["follow"]["joins"],
-            "not_looked_at": out["steps"]["follow"]["not_looked_at"],
-            "note": "Answer only from these facts and cite them like [2]. Say so when they "
-                    "do not answer the question."}
+    payload = {"ontology": out["ontology"], "data_as_of": out["data_as_of"],
+               "question": out["question"], "context": out["context"], "facts": f["kept"],
+               "dropped": len(f["dropped"]), "quarantined": f["quarantined"],
+               "linked": {k: out["steps"]["understand"][k] for k in ("records", "things", "fields",
+                                                                     "unknown", "ambiguous")},
+               "path": out["steps"]["follow"]["walks"], "joins": out["steps"]["follow"]["joins"],
+               "not_looked_at": out["steps"]["follow"]["not_looked_at"],
+               "answer": out["steps"]["answer"],
+               "note": "Answer only from these facts and cite them like [2]. Say so when they "
+                       "do not answer the question."}
+    if node is not None:
+        payload["node"] = {"id": node["id"], "kind": node["kind"], "label": node["label"]}
+    return payload
+
+
+def _ask_context_node(layer, args, scope):
+    from context import engine as ctx
+    oid, _ = _ontology(layer, args, scope)
+    node_id = str(args.get("node_id") or "").strip()
+    if not node_id:
+        raise ValueError("node_id is required")
+    seeds, node = _context_seeds(layer, oid, {"node_id": node_id})
+    if node is None:
+        raise KeyError(f"context node {node_id!r} not found")
+    question = node.get("question") or f"Explain {node.get('label')}"
+    out = ctx.build(layer, oid, question,
+                    budget_chars=int(args.get("budget_chars") or ctx.BUDGET), client=None,
+                    seed_facts=seeds)
+    return {
+        "ontology": out["ontology"],
+        "question": out["question"],
+        "answer": out["steps"]["answer"],
+        "context": out["context"],
+        "facts": out["steps"]["facts"]["kept"],
+        "node": {"id": node["id"], "kind": node["kind"], "label": node["label"]},
+        "note": "Prefer the answer text when status is answered; otherwise cite facts.",
+    }
 
 
 def _ontology_version(layer, args, scope):
@@ -780,8 +922,12 @@ _HANDLERS = {
     "validate_rules": _validate_rules,
     "ontology_version": _ontology_version,
     "ask_question": _ask_question,
+    "list_sql_attributes": _list_sql_attributes,
+    "list_process_edges": _list_process_edges,
+    "list_certified_terms": _list_certified_terms,
     "find_entity": _find_entity,
     "context_for_question": _context_for_question,
+    "ask_context_node": _ask_context_node,
     "list_business_metrics": _list_business_metrics,
     "get_business_metric": _get_business_metric,
     "get_entity": _get_entity,

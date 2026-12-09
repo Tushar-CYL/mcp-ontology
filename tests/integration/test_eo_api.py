@@ -85,6 +85,12 @@ def test_review_edit_and_audit(client):
     assert audit[-1]["note"] == "finance wording"
 
 
+def _certify(client, oid):
+    """Nothing goes live uncertified: certify (acknowledging conflicts) first."""
+    r = client.post(f"/api/onto/{oid}/lifecycle/certify", json={"note": "t", "acknowledge_conflicts": True})
+    assert r.status_code == 200, r.text
+
+
 def test_governance_publish_diff_and_exports(client):
     assert client.post("/api/eo/sales/owners").json()["owners"]["Customer"]
     client.post("/api/eo/sales/roles", json={"user": "ana", "role": "approver"})
@@ -94,6 +100,7 @@ def test_governance_publish_diff_and_exports(client):
     for kind in KINDS:
         assert client.post("/api/eo/sales/approve-all",
                            json={"kind": kind, "by": "ana"}).status_code == 200
+    _certify(client, "sales")
     v1 = client.post("/api/eo/sales/publish", json={"by": "ana", "notes": "v1"}).json()
     assert v1["version"] == 1 and v1["counts"]["contract"] >= 7
     concepts = client.get("/api/eo/sales/items", params={"kind": "concept"}).json()["items"]
@@ -101,6 +108,7 @@ def test_governance_publish_diff_and_exports(client):
     client.post("/api/eo/sales/decide", json={
         "kind": "concept", "key": "Invoice", "decision": "edited", "by": "ana",
         "payload": {**invoice["payload"], "description": "A bill sent to a customer."}})
+    _certify(client, "sales")
     v2 = client.post("/api/eo/sales/publish", json={"by": "ana", "notes": "v2"}).json()
     assert v2["version"] == 2
     diff = client.get("/api/eo/sales/diff", params={"a": 1, "b": 2}).json()

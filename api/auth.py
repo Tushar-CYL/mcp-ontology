@@ -17,6 +17,7 @@ import hmac
 import os
 
 COOKIE = "strata_token"
+USER_COOKIE = "strata_user"
 OPEN_PATHS = {"/api/health", "/api/auth/login"}
 
 
@@ -35,6 +36,10 @@ def valid(token: str | None) -> bool:
     return any(hmac.compare_digest(token, t) for t in tokens())
 
 
+def normalize_email(email: str | None) -> str:
+    return (email or "").strip().lower()
+
+
 def token_from(request) -> str | None:
     header = request.headers.get("authorization", "")
     if header.lower().startswith("bearer "):
@@ -43,6 +48,14 @@ def token_from(request) -> str | None:
     if key:
         return key.strip()
     return request.cookies.get(COOKIE)
+
+
+def user_from(request) -> str:
+    """Signed-in account email (cookie or x-strata-user). Empty = unscoped API access."""
+    header = request.headers.get("x-strata-user")
+    if header and header.strip():
+        return normalize_email(header)
+    return normalize_email(request.cookies.get(USER_COOKIE))
 
 
 def allows(request) -> bool:

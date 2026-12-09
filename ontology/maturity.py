@@ -43,7 +43,7 @@ def score(graph, ontology_id: str) -> dict:
     concepts = of("concept")
     roles = reg.roles(graph, ontology_id)
     audit = reg.audit(graph, ontology_id)
-    versions = reg.versions(graph, ontology_id)
+    versions = reg.published_versions(graph, ontology_id)
     decisions = [a for a in audit if a["decision"] in ("approved", "edited", "rejected")]
     mappings = of("mapping")
     glossary = [m for m in mappings if m["payload"].get("property") not in _UNMAPPED]

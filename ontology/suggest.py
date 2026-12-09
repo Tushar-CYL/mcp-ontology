@@ -201,23 +201,20 @@ def _notes(facts) -> list[dict]:
     return out
 
 
-def _certified_questions(layer, oid) -> list[dict]:
-    out = []
-    try:
-        from semantic import definitions as defs
-        from semantic.model import _meta, source_of
-        for d in defs.list_definitions(layer.graph, source_of(oid)):
-            dims = _meta(layer.graph, oid, d["name"]).get("dims") or [] if d["status"] == "approved" else []
-            if dims:
-                out.append(_s(f"What is {d['title']} by {dims[0]['label']}?",
-                              "A certified metric: the same answer every time.", 100, d["title"], "certified"))
-    except Exception:                                  # noqa: BLE001 - suggestions only
-        pass
-    return out
-
-
 def _questions(facts, layer, oid) -> list[dict]:
-    out = _certified_questions(layer, oid)
+    """Ask starters from THIS ontology's things/fields only (no Semantic metrics)."""
+    out: list[dict] = []
+    # Always lead with real terms from this ontology so chips are never generic.
+    for t in facts["things"][:6]:
+        name, n = t["name"], int(t.get("records") or 0)
+        out.append(_s(f"Tell me about {name}",
+                      f"{name} is a term in this ontology"
+                      + (f" ({n:,} records)" if n else "") + ".",
+                      98, name, "term"))
+        if n:
+            out.append(_s(f"How many {_plural(name)} are there?",
+                          f"{name} has {n:,} records in this ontology's data.",
+                          96, name + " count", "count"))
     for f in _money_fields(facts)[:3]:
         for c in _categories(facts, f["thing"])[:2]:
             good = _good(c["values"])

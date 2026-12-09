@@ -117,6 +117,21 @@ def test_a_broken_link_becomes_a_fact(shop):
     assert order
 
 
+def test_how_connected_packs_the_ontology_link(shop):
+    """'How is A connected to B?' must keep the join as a fact, not only field meanings."""
+    layer, oid = shop
+    view = _view(shop)
+    names = [t["name"] for t in view["things"]]
+    link = next((lnk for lnk in view["links"]
+                 if lnk["from_thing"] in names and lnk["to_thing"] in names), None)
+    assert link, "shop needs at least one link"
+    question = f"How is {link['from_thing']} connected to {link['to_thing']}?"
+    out = ctx.build(layer, oid, question, client=None, phrase=False)
+    texts = [f["text"] for f in out["steps"]["facts"]["kept"]]
+    assert any(link["from_thing"] in t and link["to_thing"] in t for t in texts), texts
+    assert any(f["kind"] == "link" for f in out["steps"]["facts"]["kept"]), out["steps"]["facts"]["kept"]
+
+
 def test_a_meaning_the_data_disagrees_with_is_quarantined(shop):
     """The validation gate: a field whose meaning failed its data check is
     reported, never handed to the model."""

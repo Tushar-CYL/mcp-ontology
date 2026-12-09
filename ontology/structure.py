@@ -107,6 +107,7 @@ def propose_structure(layer, ontology_id: str) -> dict:
                   if m["status"] != "rejected"}
 
     relationships = []
+    todo = []
     for item in reg.items(graph, ontology_id, kind="relationship"):
         if item["status"] == "rejected":
             continue
@@ -115,7 +116,12 @@ def propose_structure(layer, ontology_id: str) -> dict:
         u_key, key = p["to"].rsplit(".", 1)
         if t_key not in tables or u_key not in tables:
             continue
-        stats = measure_relationship(graph, tables[t_key], tables[u_key], col, key)
+        todo.append((item, p, t_key, col, u_key, key))
+    # Each link is measured on its own; measure them side by side.
+    from ontology._par import pmap
+    measured = pmap(graph, lambda g, w: measure_relationship(
+        g, tables[w[2]], tables[w[4]], w[3], w[5]), todo)
+    for (item, p, t_key, col, u_key, key), stats in zip(todo, measured):
         p.update(stats)
         p["name"] = _snake(p["to_concept"])
         p["evidence"] = [

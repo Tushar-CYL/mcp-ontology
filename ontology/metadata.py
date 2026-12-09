@@ -167,20 +167,23 @@ _HEADERS = {
 
 def _rows_from_file(path: Path) -> list[dict]:
     if path.suffix.lower() in (".xlsx", ".xls"):
-        import duckdb
-        con = duckdb.connect(":memory:")
+        # Every value as text, like the old all_varchar read: a data dictionary
+        # is labels and descriptions, never numbers to compute with.
+        from openpyxl import load_workbook
+        wb = load_workbook(str(path), read_only=True, data_only=True)
         try:
-            try:
-                rel = con.execute("SELECT * FROM read_xlsx(?, all_varchar=true)",
-                                  [str(path)])
-            except duckdb.Error:
-                con.execute("INSTALL excel; LOAD excel")
-                rel = con.execute("SELECT * FROM read_xlsx(?, all_varchar=true)",
-                                  [str(path)])
-            names = [d[0] for d in rel.description]
-            return [dict(zip(names, r)) for r in rel.fetchall()]
+            rows = wb.worksheets[0].iter_rows(values_only=True)
+            header = [str(h) if h is not None else f"column{i}"
+                      for i, h in enumerate(next(rows, None) or [])]
+            out = []
+            for r in rows:
+                if r is None or all(v is None for v in r):
+                    continue
+                out.append({h: (None if v is None else str(v))
+                            for h, v in zip(header, r)})
+            return out
         finally:
-            con.close()
+            wb.close()
     text = path.read_text(encoding="utf-8-sig")
     dialect = csv.excel_tab if path.suffix.lower() == ".tsv" else csv.excel
     return list(csv.DictReader(text.splitlines(), dialect=dialect))

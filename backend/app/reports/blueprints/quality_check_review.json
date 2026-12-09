@@ -1,0 +1,7 @@
+{
+  "report_id": "quality_check_review",
+  "version": "1.0.0",
+  "title": "Quality check review",
+  "audience": "manager",
+  "surface": "report"
+}

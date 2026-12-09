@@ -21,6 +21,8 @@ def test_present_and_missing_relationships_are_separated():
         [{"from_thing": "Formula", "to_thing": "Product"}],
     )
     out = alignment.align(view, repo)
+    assert out["repository"] == "Formulation Development"
+    assert out["repository_key"] == "cpg_personal_care"
     assert out["concepts_matched"] == 3
     assert out["links_expected"] == 2          # formula->product and formula->ingredient
     assert out["links_present"] == 1

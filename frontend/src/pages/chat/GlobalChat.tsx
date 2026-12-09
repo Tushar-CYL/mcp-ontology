@@ -4,7 +4,7 @@ import {
   CheckCircle2, ChevronDown, Copy, Download, MessageSquare, MessageSquarePlus, Plus, SearchX, Send,
   ShieldCheck, Trash2, TriangleAlert, Waypoints,
 } from 'lucide-react'
-import { api, describeError } from '../../api/client'
+import { API_BASE, api, describeError } from '../../api/client'
 import type { OntoAsk } from '../../api/types'
 import { Button } from '../../components/Button'
 import { EmptyState } from '../../components/EmptyState'
@@ -16,8 +16,11 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { readSession } from '../../session'
 import { cx } from '../../utils/cx'
 import { formatCount } from '../../utils/onto'
+import { EChart, type ChartOption } from '../../components/EChart'
+import { ReportBuilder } from './ReportBuilder'
 
 type Cell = string | number | boolean | null
+type ChartSpec = { kind: string; option?: ChartOption; value?: number; label?: string }
 type AskRecord = { set: string; key: string; thing: string; label: string }
 type AskFact = { text: string; source: string; citation: string }
 type AskMetric = { name: string; title: string; owner?: string | null }
@@ -26,6 +29,7 @@ type Msg = {
   role: 'user' | 'assistant'
   content: string
   detail?: string
+  headline?: string
   confidence?: 'high' | 'medium' | 'low'
   source?: string
   sql?: string
@@ -39,6 +43,9 @@ type Msg = {
   facts?: AskFact[]
   layers?: Array<{ layer: string; what: string }>
   checks?: Array<{ name: string; passed: boolean; detail: string; severity: string }>
+  sections?: Array<{ title: string; summary?: string; bullets?: string[] }>
+  offers?: { table?: boolean; sql?: boolean; chart?: boolean }
+  chart?: ChartSpec
 }
 type Conv = { id: string; title: string; createdAt: number; updatedAt: number; messages: Msg[] }
 type Store = { activeId: string | null; conversations: Conv[] }
@@ -98,11 +105,102 @@ function titleFrom(msgs: Msg[]) {
 function prose(r: OntoAsk): string {
   const base = (r.explanation || '').trim()
   if (base) return /[.!?]$/.test(base) || base.includes('\n') ? base : `${base}.`
-  if (r.metric?.title) return `${r.metric.title} answers this from the certified semantic layer.`
-  if (r.answerable && r.things.length) {
-    return `This answer uses ${r.things.join(', ')}.`
-  }
+  if (r.metric?.title) return `${r.metric.title} answers this from the certified metrics.`
   return (r.note || '').trim() || 'Not enough proven facts across the layers to answer that yet.'
+}
+
+function cleanSections(sections: OntoAsk['sections']): Msg['sections'] {
+  return (sections || [])
+    .filter((s) => s?.title && !/\bbusiness\s+terms?\b/i.test(s.title))
+    .map((s) => ({
+      title: s.title,
+      summary: s.summary,
+      bullets: (s.bullets || []).filter(Boolean),
+    }))
+}
+
+const LAYER_NAME: Record<string, string> = {
+  context: 'context', ontology: 'ontology', kg: 'knowledge graph', semantic: 'semantic',
+}
+
+async function streamV2(
+  oid: string,
+  question: string,
+  role: 'manager' | 'director',
+  setStatus: (text: string) => void,
+): Promise<Msg | null> {
+  const email = readSession()?.email?.trim().toLowerCase() || ''
+  const res = await fetch(`${API_BASE}/chat/${encodeURIComponent(oid)}/v2`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(email ? { 'x-strata-user': email } : {}),
+    },
+    body: JSON.stringify({ question, role, user_id: email || 'anonymous' }),
+  })
+  if (!res.ok || !res.body) return null
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  let text = ''
+  let surface = 'answer'
+  let headline = 'Answer'
+  let sections: NonNullable<Msg['sections']> = []
+  let columns: string[] | undefined
+  let rows: Cell[][] | undefined
+  let chart: ChartSpec | undefined
+  let sql: string | undefined
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    const parts = buf.split('\n\n')
+    buf = parts.pop() || ''
+    for (const part of parts) {
+      const line = part.split('\n').find((item) => item.startsWith('data:'))
+      if (!line) continue
+      const event = JSON.parse(line.slice(5).trim()) as {
+        type: string
+        text?: string
+        layer?: string
+        surface?: string
+        headline?: string
+        report_id?: string
+        sections?: NonNullable<Msg['sections']>
+        payload?: { columns?: string[]; rows?: Cell[][]; echarts?: ChartSpec; sql?: string }
+      }
+      if (event.type === 'layer.start' && event.layer) setStatus(`Reading ${LAYER_NAME[event.layer] || event.layer}…`)
+      if (event.type === 'presentation') {
+        if (event.surface) surface = event.surface
+        if (event.headline) headline = event.headline
+      }
+      if (event.type === 'answer.sections' && event.sections?.length) sections = event.sections
+      if (event.type === 'artifact.ready' && event.payload?.columns) {
+        columns = event.payload.columns
+        rows = event.payload.rows
+        if (event.payload.echarts) chart = event.payload.echarts
+        if (event.payload.sql) sql = event.payload.sql
+      }
+      if (event.type === 'text.delta' && event.text) text += event.text
+    }
+  }
+  if (!text) return null
+  const catalogue = Boolean(columns?.includes('Term') && columns?.includes('Meaning'))
+  if (!headline || headline === 'Answer') {
+    headline = surface === 'report' ? 'Report'
+      : surface === 'kpi' ? 'Count'
+      : surface === 'chart' ? 'Breakdown'
+      : surface === 'explain' ? headline
+      : catalogue ? 'Concepts'
+      : 'Answer'
+  }
+  return {
+    id: `a-${Date.now()}`, role: 'assistant', kind: 'answer', stamp: Date.now(),
+    content: text, headline, source: catalogue || surface === 'explain' ? 'catalogue' : rows?.length ? 'data' : 'catalogue',
+    columns, rows, sections, chart, sql,
+    offers: { table: Boolean(columns?.length), sql: Boolean(sql), chart: surface === 'chart' },
+  }
 }
 
 function downloadCsv(columns: string[], rows: Cell[][], name: string) {
@@ -177,11 +275,22 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
 }) {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  const [statusLine, setStatusLine] = useState('Checking ontology, graph, metrics, and context…')
   const [store, setStore] = useState<Store>(() => loadStore(oid))
+  const [starters, setStarters] = useState<string[]>([])
   const end = useRef<HTMLDivElement>(null)
   const skipScroll = useRef(true)
   const active = store.conversations.find((c) => c.id === store.activeId) ?? null
   const msgs = active?.messages ?? []
+
+  useEffect(() => {
+    let live = true
+    fetch(`${API_BASE}/chat/${encodeURIComponent(oid || 'cpg')}/starters`)
+      .then((r) => (r.ok ? r.json() : { starters: [] }))
+      .then((d) => { if (live) setStarters(d.starters || []) })
+      .catch(() => { if (live) setStarters([]) })
+    return () => { live = false }
+  }, [oid])
 
   useEffect(() => {
     setStore(loadStore(oid))
@@ -243,6 +352,11 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
     setBusy(true)
     patchActive((prev) => [...prev, { id: `u-${now}`, role: 'user', content: q, stamp: now }])
     try {
+      const streamed = await streamV2(oid, q, 'manager', setStatusLine)
+      if (streamed) {
+        patchActive((prev) => [...prev, streamed])
+        return
+      }
       const r = await api.globalChat(oid, q)
       const text = prose(r)
       const stamp = Date.now()
@@ -251,10 +365,16 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
       const facts = r.facts ?? []
       const metric = r.metric ?? null
       const layers = r.layers_used ?? []
+      const offers = {
+        table: r.offers?.table ?? showTable,
+        sql: r.offers?.sql ?? Boolean(r.sql),
+        chart: r.offers?.chart ?? showTable,
+      }
       const next: Msg[] = [{
         id: `a-${stamp}`, role: 'assistant', kind: 'answer', stamp,
         content: text,
         detail: r.detail || undefined,
+        headline: r.headline || 'Answer',
         confidence: r.confidence,
         source: r.answer_source,
         sql: r.sql || undefined,
@@ -266,6 +386,8 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
         metric: metric || undefined,
         records: records.length ? records : undefined,
         facts: facts.length ? facts : undefined,
+        sections: cleanSections(r.sections),
+        offers,
       }]
       patchActive((prev) => [...prev, ...next])
     } catch (e) {
@@ -278,37 +400,22 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
     }
   }
 
-  const starters = [
-    'How many customers are there?',
-    'Tell me about Customer Order',
-    'What business rules do we have?',
-    'Which certified metrics can I trust?',
-  ]
   const chats = [...store.conversations].sort((a, b) => b.updatedAt - a.updatedAt)
   const who = readSession()?.email || 'this browser'
 
   return (
     <div className="page page--fill chat-page">
-      <PageHeader
-        eyebrow="Chat"
-        title="Ask across every layer"
-        description="Ontology, knowledge graph, semantic metrics, and context — pointed answers, SQL, and tables when the data supports them."
-        actions={(
-          <div className="kg-header-actions">
-            {choices.length > 1 ? (
-              <select className="input" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
-                {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-              </select>
-            ) : <span className="kg-header-meta">{name}</span>}
-          </div>
-        )}
-      />
-
       <div className="onto-chat onto-chat--split chat-page__shell">
         <aside className="onto-chat__side" aria-label="Chats">
+          {choices.length > 1 ? (
+            <select className="input onto-chat__data" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
+              {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          ) : <p className="onto-chat__side-label">{name}</p>}
           <button type="button" className="onto-chat__new" onClick={newChat}>
             <Plus size={14} aria-hidden="true" /> New chat
           </button>
+          <ReportBuilder oid={oid} />
           <p className="onto-chat__side-label">Saved for {who}</p>
           <ul className="onto-chat__convos">
             {chats.map((c) => (
@@ -333,21 +440,23 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
                 <MessageSquarePlus size={28} aria-hidden="true" />
                 <h3>Global chat for {name}</h3>
                 <p>
-                  Ask any business question. Answers pull from ontology terms and rules,
-                  live knowledge-graph records, certified metrics, and context facts.
+                  Ask any question. Answers are structured from ontology, knowledge graph,
+                  certified metrics, and context — with SQL or tables only when useful.
                 </p>
-                <div className="onto-chat__starters">
-                  {starters.map((text) => (
-                    <button key={text} type="button" disabled={busy} onClick={() => void send(text)}>{text}</button>
-                  ))}
-                </div>
+                {starters.length ? (
+                  <div className="onto-chat__starters">
+                    {starters.map((text) => (
+                      <button key={text} type="button" disabled={busy} onClick={() => void send(text)}>{text}</button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
             {msgs.map((m) => <Bubble key={m.id} msg={m} />)}
             {busy ? (
               <div className="onto-chat__bubble is-assistant is-thinking">
                 <span className="onto-chat__dots" aria-hidden="true"><i /><i /><i /></span>
-                <span>Checking ontology, graph, metrics, and context…</span>
+                <span>{statusLine}</span>
               </div>
             ) : null}
             <div ref={end} />
@@ -386,11 +495,28 @@ function trustLabel(msg: Msg): { ok: boolean; text: string } {
   return { ok: false, text: 'Limited evidence' }
 }
 
+function ChartBlock({ chart }: { chart: ChartSpec }) {
+  if (chart.kind === 'kpi') {
+    const value = typeof chart.value === 'number' ? chart.value.toLocaleString() : String(chart.value ?? '—')
+    return (
+      <div className="onto-chat__kpi" role="img" aria-label={`${chart.label}: ${value}`}>
+        <strong>{value}</strong>
+        {chart.label ? <span>{chart.label}</span> : null}
+      </div>
+    )
+  }
+  if (chart.option) {
+    return <EChart option={chart.option} ariaLabel={chart.label || 'Chart'} height={300} className="onto-chat__chart" />
+  }
+  return null
+}
+
 function Bubble({ msg }: { msg: Msg }) {
   const [page, setPage] = useState(0)
   const [showSql, setShowSql] = useState(false)
-  const [showTable, setShowTable] = useState(false)
+  const [showTable, setShowTable] = useState(() => Boolean(msg.offers?.table && msg.columns?.length))
   const [showMore, setShowMore] = useState(false)
+  const [collapsed, setCollapsed] = useState<Record<number, boolean>>({})
   const pageSize = 8
   const isUser = msg.role === 'user'
   const rows = msg.rows ?? []
@@ -429,8 +555,39 @@ function Bubble({ msg }: { msg: Msg }) {
         <span>{trust.text}</span>
       </div>
 
+      {msg.headline ? <h4 className="oask__headline">{msg.headline}</h4> : null}
       <p className="onto-chat__headline">{msg.content}</p>
+
+      {msg.sections?.length ? (
+        <div className="oask-clusters" aria-label="Answer sections">
+          {msg.sections.map((sec, i) => {
+            const open = !collapsed[i]
+            return (
+              <div key={`${sec.title}-${i}`} className={cx('oask-cluster', open && 'is-open')}>
+                <button type="button" className="oask-cluster__head"
+                  onClick={() => setCollapsed((c) => ({ ...c, [i]: !c[i] }))}>
+                  <span>
+                    <em>{i + 1})</em> {sec.title}
+                    {sec.summary ? <small>{sec.summary}</small> : null}
+                  </span>
+                  <span aria-hidden="true">{open ? '▴' : '▾'}</span>
+                </button>
+                {open ? (
+                  <div className="oask-cluster__body">
+                    {sec.bullets?.length ? (
+                      <ul>{sec.bullets.map((b) => <li key={b}>{b}</li>)}</ul>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
+
       {msg.detail ? <p className="onto-chat__detail">{msg.detail}</p> : null}
+
+      {msg.chart ? <ChartBlock chart={msg.chart} /> : null}
 
       {msg.layers?.length ? (
         <p className="onto-chat__layers">

@@ -18,7 +18,7 @@ EXPECTED_TOOLS = {
     "list_entities", "describe_table",                        # ontology
     "graph_neighbours", "get_entity_context",                 # knowledge graph
     "find_entity", "get_entity", "how_connected",             # knowledge graph tool
-    "context_for_question",                                   # context tool
+    "context_for_question", "ask_context_node",               # context tool
     "list_business_metrics", "get_business_metric",           # semantic tool
     "list_metrics", "get_metric", "evaluate_metric", "validate_sql",  # semantic
     "check_answerable", "get_context", "explain_citation",    # context
@@ -26,6 +26,7 @@ EXPECTED_TOOLS = {
     "get_ontology",                                                   # simple flow
     "list_concepts", "get_concept", "map_column", "resolve_entity",   # enterprise
     "get_contract", "validate_rules", "ontology_version", "ask_question",  # ontology
+    "list_sql_attributes", "list_process_edges", "list_certified_terms",
 }
 LAYER_TAG = {
     "list_sources": "[General]", "check_readiness": "[General]",
@@ -33,14 +34,15 @@ LAYER_TAG = {
     "describe_table": "[Ontology]", "graph_neighbours": "[Graph]",
     "get_entity_context": "[Graph]", "list_metrics": "[Semantic]",
     "find_entity": "[Graph]", "get_entity": "[Graph]", "how_connected": "[Graph]",
-    "context_for_question": "[Context]",
+    "context_for_question": "[Context]", "ask_context_node": "[Context]",
     "list_business_metrics": "[Semantic]", "get_business_metric": "[Semantic]",
     "get_metric": "[Semantic]", "evaluate_metric": "[Semantic]",
     "validate_sql": "[Semantic]", "check_answerable": "[Context]",
     "get_context": "[Context]", "explain_citation": "[Context]",
     "propose_change": "[Steward]",
     **dict.fromkeys(["get_ontology", "list_concepts", "get_concept", "map_column", "resolve_entity",
-                     "get_contract", "validate_rules", "ontology_version", "ask_question"],
+                     "get_contract", "validate_rules", "ontology_version", "ask_question",
+                     "list_sql_attributes", "list_process_edges", "list_certified_terms"],
                     "[Ontology]"),
 }
 

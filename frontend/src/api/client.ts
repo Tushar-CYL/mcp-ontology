@@ -1,4 +1,10 @@
+import { readSession } from '../session'
 import type {
+  Lifecycle,
+  RefreshPolicy,
+  RefreshState,
+  RepositoryDetail,
+  RepositoryResponse,
   OntoAgent,
   OntoAgentAnswer,
   OntoAgentBody,
@@ -6,7 +12,22 @@ import type {
   OntoAgentsList,
   OntoAsk,
   OntoBuildRequest,
+  IndustryProcessPreview,
   KnowledgeRepository,
+  KnowledgeFoundation,
+  KnowledgeItem,
+  KnowledgeLayer,
+  KnowledgeProposal,
+  KnowledgeValidateReport,
+  KnowledgeVersionInfo,
+  KgValidateReport,
+  ActionApprovals,
+  ActionAuditEntry,
+  ActionIndustry,
+  ActionListing,
+  ActionOptions,
+  ActionResult,
+  OntoGenerateDoc,
   OntoAlignment,
   OntoContextResult,
   OntoSuggestions,
@@ -60,7 +81,7 @@ import type {
   IssuedKey,
   RunResponse,
   SourcesResponse,
-  CtxBuild, CtxInsights, KgEntity, SemCard, SemDetail, SemOverview, KgOverview, KgPath, KgGlobe, KgPicture, KgRef, LayerTrust, TrustLayer, BizRule, RulesListing, ImpactKind, ImpactResult, KgSearch,
+  CtxBuild, CtxGraphOverview, CtxInsights, KgEntity, SemCard, SemDetail, SemOverview, KgOverview, KgPath, KgGlobe, KgPicture, KgRef, LayerTrust, TrustLayer, BizRule, RulesListing, ImpactKind, ImpactResult, KgSearch,
 } from './types'
 
 /**
@@ -270,9 +291,10 @@ export function queryString(params: Record<string, QueryValue>): string {
 /** Where the browser goes to sign in; replaceable in tests. */
 export const navigation = {
   signIn(): void {
-    if (typeof window === 'undefined' || window.location.pathname.startsWith('/login')) return
+    if (typeof window === 'undefined') return
+    if (window.location.pathname === '/' && new URLSearchParams(window.location.search).get('signin') === '1') return
     const next = encodeURIComponent(window.location.pathname + window.location.search)
-    window.location.assign(`/login?next=${next}`)
+    window.location.assign(`/?signin=1&next=${next}`)
   },
 }
 
@@ -304,6 +326,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 
   const hasBody = body !== undefined
+  const accountEmail = readSession()?.email?.trim().toLowerCase() || ''
 
   try {
     const response = await fetch(`${API_BASE}${path}`, {
@@ -311,6 +334,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       headers: {
         Accept: 'application/json',
         ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+        ...(accountEmail ? { 'x-strata-user': accountEmail } : {}),
         ...headers,
       },
       body: hasBody ? JSON.stringify(body) : undefined,
@@ -364,10 +388,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
 /** The one place that knows every endpoint path. */
 export const api = {
-  /** Sign in with the server's access token; the server answers with a cookie. */
-  login: (token: string, signal?: AbortSignal) =>
-    request<{ ok: boolean; required: boolean }>('/auth/login', {
-      method: 'POST', body: { token }, signal, timeoutMs: 15_000,
+  /** Sign in with email (+ optional access token). Sets account cookies. */
+  login: (email: string, token: string, signal?: AbortSignal) =>
+    request<{ ok: boolean; required: boolean; email?: string }>('/auth/login', {
+      method: 'POST', body: { email, token }, signal, timeoutMs: 15_000,
     }),
 
   logout: (signal?: AbortSignal) =>
@@ -589,6 +613,63 @@ export const api = {
   knowledgeRepositories: (signal?: AbortSignal) =>
     request<{ repositories: KnowledgeRepository[] }>(`/knowledge/repositories`, { signal }),
 
+  industryProcessPreview: (industry: string, signal?: AbortSignal) =>
+    request<IndustryProcessPreview>(
+      `/knowledge/industries/${encodeURIComponent(industry)}/process`, { signal }),
+
+  knowledgeFoundationList: (signal?: AbortSignal) =>
+    request<{ repositories: Array<Record<string, unknown>>; shipped: Array<{ name: string }> }>(
+      `/knowledge/foundation`, { signal }),
+
+  knowledgeFoundation: (repo: string, signal?: AbortSignal) =>
+    request<KnowledgeFoundation>(`/knowledge/foundation/${encodeURIComponent(repo)}`, { signal, timeoutMs: 60_000 }),
+
+  knowledgeFoundationSeed: (repo: string, signal?: AbortSignal) =>
+    request<{ repo: string; domain: Record<string, unknown>; process: Record<string, unknown> }>(
+      `/knowledge/foundation/${encodeURIComponent(repo)}/seed`, { method: 'POST', body: {}, signal }),
+
+  knowledgeLayerItems: (repo: string, layer: KnowledgeLayer, status?: string, signal?: AbortSignal) =>
+    request<{ repo: string; layer: string; items: KnowledgeItem[] }>(
+      `/knowledge/foundation/${encodeURIComponent(repo)}/${layer}${queryString({ status })}`, { signal }),
+
+  knowledgeSetStatus: (repo: string, layer: KnowledgeLayer, cid: string,
+    body: { status: string; by?: string; note?: string }, signal?: AbortSignal) =>
+    request<KnowledgeItem>(
+      `/knowledge/foundation/${encodeURIComponent(repo)}/${layer}/${encodeURIComponent(cid)}/status`,
+      { method: 'POST', body, signal }),
+
+  knowledgeValidate: (repo: string, layer?: KnowledgeLayer, signal?: AbortSignal) =>
+    request<KnowledgeValidateReport>(
+      `/knowledge/foundation/${encodeURIComponent(repo)}/validate${queryString({ layer })}`, { signal }),
+
+  knowledgePublish: (repo: string, body: { by?: string; notes?: string; require_valid?: boolean } = {},
+    signal?: AbortSignal) =>
+    request<KnowledgeVersionInfo>(`/knowledge/foundation/${encodeURIComponent(repo)}/publish`, {
+      method: 'POST', body, signal, timeoutMs: 60_000,
+    }),
+
+  knowledgeVersions: (repo: string, signal?: AbortSignal) =>
+    request<{ repo: string; versions: KnowledgeVersionInfo[] }>(
+      `/knowledge/foundation/${encodeURIComponent(repo)}/versions`, { signal }),
+
+  knowledgeIngest: (repo: string, body: { path: string; layer?: KnowledgeLayer; by?: string },
+    signal?: AbortSignal) =>
+    request<Record<string, unknown>>(`/knowledge/foundation/${encodeURIComponent(repo)}/ingest`, {
+      method: 'POST', body, signal, timeoutMs: 120_000,
+    }),
+
+  knowledgeProposals: (repo: string, layer: KnowledgeLayer = 'domain', signal?: AbortSignal) =>
+    request<{ repo: string; layer: string; proposals: KnowledgeProposal[] }>(
+      `/knowledge/foundation/${encodeURIComponent(repo)}/proposals${queryString({ layer })}`, { signal }),
+
+  ontoGenerate: (oid: string, repo: string, relevant = false, signal?: AbortSignal) =>
+    request<OntoGenerateDoc>(
+      `/onto/${encodeURIComponent(oid)}/generate${queryString({ repo, relevant })}`,
+      { signal, timeoutMs: 180_000 }),
+
+  kgValidate: (oid: string, signal?: AbortSignal) =>
+    request<KgValidateReport>(`/kg/${encodeURIComponent(oid)}/validate`, { signal, timeoutMs: 180_000 }),
+
   ontoBuild: (body: OntoBuildRequest, signal?: AbortSignal) =>
     request<{ job_id: string; status: string }>('/onto/build', {
       method: 'POST', body, signal, timeoutMs: 30_000,
@@ -596,6 +677,36 @@ export const api = {
 
   ontoView: (oid: string, signal?: AbortSignal) =>
     request<OntoView>(`/onto/${encodeURIComponent(oid)}`, { signal, timeoutMs: 60_000 }),
+
+  /* ---- lifecycle: draft -> review -> certified -> published ---------- */
+  lifecycle: (oid: string, signal?: AbortSignal) =>
+    request<Lifecycle>(`/onto/${encodeURIComponent(oid)}/lifecycle`, { signal }),
+  lifecycleSubmit: (oid: string, body: { reviewer: string; note?: string }) =>
+    request<Lifecycle>(`/onto/${encodeURIComponent(oid)}/lifecycle/submit`, { method: 'POST', body }),
+  lifecycleRequestChanges: (oid: string, body: { note: string }) =>
+    request<Lifecycle>(`/onto/${encodeURIComponent(oid)}/lifecycle/request-changes`, { method: 'POST', body }),
+  lifecycleCertify: (oid: string, body: { note?: string; acknowledge_conflicts?: boolean }) =>
+    request<Lifecycle>(`/onto/${encodeURIComponent(oid)}/lifecycle/certify`, { method: 'POST', body }),
+  lifecyclePublish: (oid: string, body: { notes?: string }) =>
+    request<Lifecycle>(`/onto/${encodeURIComponent(oid)}/lifecycle/publish`, { method: 'POST', body, timeoutMs: 120_000 }),
+
+  /* ---- repository of live ontologies --------------------------------- */
+  repository: (signal?: AbortSignal) =>
+    request<RepositoryResponse>('/repository', { signal, timeoutMs: 60_000 }),
+  repositoryOne: (oid: string, signal?: AbortSignal) =>
+    request<RepositoryDetail>(`/repository/${encodeURIComponent(oid)}`, { signal, timeoutMs: 60_000 }),
+  repositoryBundleUrl: (oid: string, version?: number, graph = false) =>
+    `${API_BASE}/repository/${encodeURIComponent(oid)}/bundle` +
+    `?${new URLSearchParams({ ...(version ? { version: String(version) } : {}), graph_files: String(graph) })}`,
+
+  refreshState: (oid: string, signal?: AbortSignal) =>
+    request<RefreshState>(`/onto/${encodeURIComponent(oid)}/refresh`, { signal }),
+  refreshSet: (oid: string, body: { every_hours: number | null; policy: RefreshPolicy }) =>
+    request<RefreshState>(`/onto/${encodeURIComponent(oid)}/refresh`, { method: 'PUT', body }),
+  refreshRun: (oid: string) =>
+    request<{ job_id: string; status: string }>(`/onto/${encodeURIComponent(oid)}/refresh/run`, {
+      method: 'POST', timeoutMs: 30_000,
+    }),
 
   ontoRebuild: (oid: string, signal?: AbortSignal) =>
     request<{ job_id: string; status: string }>(`/onto/${encodeURIComponent(oid)}/rebuild`, {
@@ -636,11 +747,49 @@ export const api = {
       method: 'PUT', body: edit, signal, timeoutMs: 60_000,
     }),
 
+  ontoCertifyField: (oid: string, key: string, certify = true, note = '',
+    signal?: AbortSignal) =>
+    request<OntoView>(`/onto/${encodeURIComponent(oid)}/fields/certify`, {
+      method: 'POST', body: { key, certify, note, by: 'you' }, signal, timeoutMs: 60_000,
+    }),
+
   ontoEditThing: (oid: string, edit: { key: string; name?: string; description?: string },
     signal?: AbortSignal) =>
     request<OntoView>(`/onto/${encodeURIComponent(oid)}/things`, {
       method: 'PUT', body: edit, signal, timeoutMs: 60_000,
     }),
+
+  ontoCertifyThing: (oid: string, key: string, certify = true, note = '',
+    signal?: AbortSignal) =>
+    request<OntoView>(`/onto/${encodeURIComponent(oid)}/things/certify`, {
+      method: 'POST', body: { key, certify, note, by: 'you' }, signal, timeoutMs: 60_000,
+    }),
+
+  ontoValidateSqlAttr: (oid: string, expression: string, thing?: string,
+    signal?: AbortSignal) =>
+    request<{ ok: boolean; status: string; reason: string }>(
+      `/onto/${encodeURIComponent(oid)}/sql-attributes/validate`, {
+        method: 'POST', body: { expression, thing }, signal, timeoutMs: 60_000,
+      }),
+
+  ontoSaveSqlAttr: (oid: string, body: {
+    thing: string; name: string; expression: string; description?: string; certify?: boolean
+  }, signal?: AbortSignal) =>
+    request<OntoView>(`/onto/${encodeURIComponent(oid)}/sql-attributes`, {
+      method: 'POST', body: { ...body, by: 'you' }, signal, timeoutMs: 60_000,
+    }),
+
+  ontoCertifySqlAttr: (oid: string, attrKey: string, note = '', signal?: AbortSignal) =>
+    request<OntoView>(
+      `/onto/${encodeURIComponent(oid)}/sql-attributes/${encodeURIComponent(attrKey)}/certify`, {
+        method: 'POST', body: { note, by: 'you' }, signal, timeoutMs: 60_000,
+      }),
+
+  ontoDeleteSqlAttr: (oid: string, attrKey: string, signal?: AbortSignal) =>
+    request<OntoView>(
+      `/onto/${encodeURIComponent(oid)}/sql-attributes/${encodeURIComponent(attrKey)}`, {
+        method: 'DELETE', signal, timeoutMs: 60_000,
+      }),
 
   ontoDelete: (oid: string, signal?: AbortSignal) =>
     request<{ deleted: string }>(`/onto/${encodeURIComponent(oid)}`, {
@@ -661,6 +810,42 @@ export const api = {
 
   ontoUse: (oid: string, signal?: AbortSignal) =>
     request<OntoUse>(`/onto/${encodeURIComponent(oid)}/use`, { signal }),
+
+  actionsList: (oid: string, industry: ActionIndustry, signal?: AbortSignal) =>
+    request<ActionListing>(
+      `/onto/${encodeURIComponent(oid)}/actions${queryString({ industry })}`, { signal }),
+
+  actionOptions: (oid: string, actionId: string, industry: ActionIndustry, signal?: AbortSignal) =>
+    request<ActionOptions>(
+      `/onto/${encodeURIComponent(oid)}/actions/${encodeURIComponent(actionId)}/options${queryString({ industry })}`,
+      { signal, timeoutMs: 60_000 }),
+
+  actionDryRun: (oid: string, actionId: string,
+    body: { record_id: string; person_id: string; industry: ActionIndustry }, signal?: AbortSignal) =>
+    request<ActionResult>(
+      `/onto/${encodeURIComponent(oid)}/actions/${encodeURIComponent(actionId)}/dry-run`,
+      { method: 'POST', body, signal, timeoutMs: 60_000 }),
+
+  actionRun: (oid: string, actionId: string,
+    body: { record_id: string; person_id: string; industry: ActionIndustry }, signal?: AbortSignal) =>
+    request<ActionResult>(
+      `/onto/${encodeURIComponent(oid)}/actions/${encodeURIComponent(actionId)}/run`,
+      { method: 'POST', body, signal, timeoutMs: 60_000 }),
+
+  actionApprovals: (oid: string, role?: string, personId?: string, signal?: AbortSignal) =>
+    request<ActionApprovals>(
+      `/onto/${encodeURIComponent(oid)}/approvals${queryString({ role, person_id: personId })}`,
+      { signal }),
+
+  actionDecide: (oid: string, approvalId: string,
+    body: { person_id: string; decision: 'approve' | 'reject'; note?: string }, signal?: AbortSignal) =>
+    request<Record<string, unknown>>(
+      `/onto/${encodeURIComponent(oid)}/approvals/${encodeURIComponent(approvalId)}/decide`,
+      { method: 'POST', body, signal }),
+
+  actionAudit: (oid: string, signal?: AbortSignal) =>
+    request<{ audit: ActionAuditEntry[] }>(
+      `/onto/${encodeURIComponent(oid)}/actions/audit`, { signal }),
 
   // ------------------------------------------------- knowledge graph tool
   kgOverview: (oid: string, signal?: AbortSignal) =>
@@ -742,10 +927,39 @@ export const api = {
   ctxInsights: (oid: string, signal?: AbortSignal) =>
     request<CtxInsights>(`/ctx/${encodeURIComponent(oid)}/insights`, { signal, timeoutMs: 120_000 }),
 
-  ctxBuild: (oid: string, question: string, budgetChars = 2000, signal?: AbortSignal) =>
+  /** Context graph: stories, events, tiers, memory, provenance around the map. */
+  ctxGraph: (oid: string, signal?: AbortSignal) =>
+    request<CtxGraphOverview>(`/ctx/${encodeURIComponent(oid)}/graph`, { signal, timeoutMs: 120_000 }),
+
+  ctxBuild: (
+    oid: string,
+    question: string,
+    budgetChars = 2000,
+    signal?: AbortSignal,
+    opts?: {
+      seedFacts?: Array<{ text: string; kind?: string; source?: string; citation?: string }>
+      nodeId?: string
+    },
+  ) =>
     request<CtxBuild>(`/ctx/${encodeURIComponent(oid)}/build`, {
-      method: 'POST', body: { question, budget_chars: budgetChars }, signal, timeoutMs: 180_000,
+      method: 'POST',
+      body: {
+        question,
+        budget_chars: budgetChars,
+        ...(opts?.seedFacts?.length ? { seed_facts: opts.seedFacts } : {}),
+        ...(opts?.nodeId ? { node_id: opts.nodeId } : {}),
+      },
+      signal,
+      timeoutMs: 180_000,
     }),
+
+  /** Ask from a context-graph node (uses measured seed facts on the server). */
+  ctxAskNode: (oid: string, nodeId: string, budgetChars = 2000, signal?: AbortSignal) =>
+    request<CtxBuild & { node?: { id: string; kind: string; label: string } }>(
+      `/ctx/${encodeURIComponent(oid)}/ask-node`, {
+        method: 'POST', body: { node_id: nodeId, budget_chars: budgetChars },
+        signal, timeoutMs: 180_000,
+      }),
 
   /** The open Context Pack for one question (no AI answer). */
   ctxPack: (oid: string, question: string, signal?: AbortSignal) =>

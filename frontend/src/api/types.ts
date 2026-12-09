@@ -994,6 +994,17 @@ export interface OntoField {
   /** Review by exception: which group the claim is in, and whether it is in the spot-check sample. */
   review?: OntoReviewStatus
   spot_check?: boolean
+  /** Person certified this column attribute for agents / Ask. */
+  certified?: boolean
+  certified_at?: string | null
+  certified_by?: string | null
+}
+
+export interface OntoProcessEdge {
+  predicate: 'produces' | 'uses' | string
+  activity_id: string
+  activity_name: string
+  stage?: string
 }
 
 export interface OntoThing {
@@ -1008,6 +1019,26 @@ export interface OntoThing {
   tables: string[]
   records: number
   fields: OntoField[]
+  /** Person certified this term for agents and Ask. */
+  certified?: boolean
+  certified_at?: string | null
+  certified_by?: string | null
+  process_activity?: string | null
+  process_stage?: string | null
+  process_predicate?: string | null
+  process_edges?: OntoProcessEdge[]
+}
+
+export interface OntoProcessLink {
+  key: string
+  thing: string
+  thing_key?: string
+  predicate: string
+  activity_id?: string
+  activity_name?: string
+  stage?: string
+  check?: OntoCheck
+  proof?: string[]
 }
 
 export interface OntoLink {
@@ -1028,6 +1059,22 @@ export interface OntoLink {
   check?: OntoCheck
   review?: OntoReviewStatus
   spot_check?: boolean
+  /** True when the link was measured / verified against live data. */
+  data_proved?: boolean
+}
+
+export interface OntoCalculation {
+  key?: string
+  name: string
+  expression: string
+  description?: string
+  thing: string
+  thing_key?: string
+  status?: 'draft' | 'certified' | 'imported' | string
+  certified_at?: string | null
+  certified_by?: string | null
+  validated?: boolean
+  source?: 'term' | 'metadata' | string
 }
 
 export type OntoReviewStatus = 'needs_you' | 'confirmed' | 'disagrees' | 'set_by_you' | 'approved' | 'rejected'
@@ -1094,6 +1141,11 @@ export interface OntoSummary {
   checks: Record<OntoCheck, number>
   by: Partial<Record<OntoSetBy, number>>
   review?: OntoReviewCounts
+  confirmed_pct?: number
+  certified_things?: number
+  certified_fields?: number
+  process_edges?: number
+  sql_attributes?: number
 }
 
 export interface OntoBuilt {
@@ -1124,8 +1176,10 @@ export interface OntoView {
   links: OntoLink[]
   /** Links a person rejected: no layer joins records through them. */
   rejected_links?: OntoLink[]
+  /** Typed Process uses/produces edges after remap. */
+  process_links?: OntoProcessLink[]
   hierarchies: Array<{ thing: string; levels: string[]; proof: string[] }>
-  calculations: Array<{ thing: string; name: string; expression: string; description: string }>
+  calculations: OntoCalculation[]
   notes: OntoNote[]
   findings: Array<{ type: string; detail: string }>
   ai: OntoAi
@@ -1155,11 +1209,40 @@ export interface OntoBuildRequest {
   repository?: string | null
   /** The customer's own glossary (plain text); their definitions win over the standard. */
   customer_glossary?: string | null
+  /** How this organisation works (plain-text process notes). */
+  customer_process?: string | null
+  /** Local paths to process docs (.md / .txt / …) merged with customer_process. */
+  process_paths?: string[]
+  /** Pasted warehouse / BI query history for join + measure mining. */
+  query_history?: string | null
+  /** Paths to .sql / .log / .json query-history exports. */
+  query_history_paths?: string[]
+}
+
+export interface IndustryProcessActivity {
+  id: string
+  name: string
+  synonyms?: string[]
+  definition?: string
+  stage?: string
+  order?: number
+  owner?: string
+  inputs?: string[]
+  outputs?: string[]
+  relationships?: Array<{ predicate: string; target: string }>
+}
+
+export interface IndustryProcessPreview {
+  industry: string
+  meta: Record<string, unknown>
+  activities: IndustryProcessActivity[]
 }
 
 /** A reference terminology repository offered at ontology creation. */
 export interface OntoAlignment {
   repository: string | null
+  /** Store key for the foundation API, e.g. "cpg_personal_care". Not the display label. */
+  repository_key?: string | null
   concepts_matched: number
   concepts_total: number
   links_expected: number
@@ -1220,7 +1303,7 @@ export interface OntoUse {
   files: { json: string; model: string; ossie: string; owl: string; shacl: string; git_zip: string }
 }
 
-/** ask_question: explain/rules prose, or cross-layer chat with SQL/cards. */
+/** Ontology Ask: explain / query from this ontology only (never Semantic/Context/rules). */
 export interface OntoAsk {
   ontology: string
   version: number | null
@@ -1229,8 +1312,8 @@ export interface OntoAsk {
   things: string[]
   unknown_words: string[]
   answerable: boolean
-  /** explain | rules | query — SQL/table only for query. */
-  mode?: 'explain' | 'rules' | 'query'
+  /** explain | query | out_of_scope — SQL/table only for query. */
+  mode?: 'explain' | 'query' | 'out_of_scope'
   sql: string | null
   explanation: string
   columns: string[]
@@ -1252,6 +1335,14 @@ export interface OntoAsk {
   facts?: Array<{ text: string; source: string; citation: string }>
   /** Which layers contributed. */
   layers_used?: Array<{ layer: string; what: string }>
+  /** How the answer was formed — shown inline under the question. */
+  thinking?: Array<{ title: string; detail: string; status?: 'ok' | 'warn' | 'todo' }>
+  /** Structured answer blocks (headings change with the data). */
+  sections?: Array<{ title: string; summary?: string; bullets?: string[] }>
+  /** Optional artifacts the user can request after the text answer. */
+  offers?: { table?: boolean; sql?: boolean; chart?: boolean }
+  /** Data-driven title for the answer card. */
+  headline?: string
   answer_status?: string
   /** Short supporting line under the headline answer. */
   detail?: string
@@ -1489,6 +1580,12 @@ export interface CtxBuild {
   question: string
   context: string
   timings_ms: Record<string, number>
+  /** Same chat layout as Ontology Ask. */
+  explanation?: string
+  headline?: string
+  detail?: string
+  sections?: Array<{ title: string; summary?: string; bullets?: string[] }>
+  layers_used?: Array<{ layer: string; what: string }>
   steps: {
     understand: {
       records: Array<KgHit & { phrase: string }>
@@ -1546,6 +1643,46 @@ export interface CtxInsights {
   ontology: { id: string; name: string }
   kpis: Array<{ label: string; value: number; unit?: string | null; question: string }>
   charts: CtxChart[]
+  questions: string[]
+}
+
+/** Visual context graph — entities, actions, events, results. */
+export interface CtxSeedFact {
+  text: string
+  kind?: string
+  source?: string
+  citation?: string
+}
+
+export interface CtxGraphNode {
+  id: string
+  label: string
+  kind: 'entity' | 'event' | 'action' | 'result' | string
+  detail?: string
+  question?: string
+  weight?: number
+  seed_facts?: CtxSeedFact[]
+  thing?: string
+  period?: string
+  value?: number
+}
+export interface CtxGraphLink {
+  source: string
+  target: string
+  label: string
+  kind?: string
+}
+export interface CtxGraphOverview {
+  ontology: { id: string; name: string }
+  summary: {
+    entities: number
+    events: number
+    actions: number
+    results: number
+    links: number
+  }
+  nodes: CtxGraphNode[]
+  links: CtxGraphLink[]
   questions: string[]
 }
 
@@ -1774,4 +1911,366 @@ export interface CtxGaps {
   total: number
   groups: CtxGapGroup[]
   reasons: Record<string, string>
+}
+
+/* ------------------------------------- Governed Domain / Process foundation */
+export type KnowledgeStatus = 'Draft' | 'In Review' | 'Approved' | 'Published'
+export type KnowledgeLayer = 'domain' | 'process'
+
+export interface KnowledgeRel {
+  predicate: string
+  target: string
+  direction?: string
+  confidence?: number
+}
+
+export interface KnowledgeItem {
+  id: string
+  payload: Record<string, unknown>
+  provenance: string[]
+  relationships: KnowledgeRel[]
+  approval_status: KnowledgeStatus
+  version: number
+  confidence: number
+  owner: string
+  created_by?: string
+  updated_by?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface KnowledgeFlow {
+  stages: KnowledgeItem[]
+  loops: Array<{ from: string; predicate: string; to: string; confidence?: number }>
+}
+
+export interface KnowledgeFoundation {
+  repo: string
+  label?: string
+  description?: string
+  domain: KnowledgeItem[]
+  process: KnowledgeItem[]
+  flow: KnowledgeFlow
+}
+
+export interface KnowledgeValidateIssue {
+  code: string
+  severity: 'error' | 'warning'
+  layer?: string
+  id?: string
+  detail?: string
+  message?: string
+}
+
+export interface KnowledgeValidateReport {
+  ok: boolean
+  issues: KnowledgeValidateIssue[]
+  counts?: Record<string, number>
+}
+
+export interface KnowledgeVersionInfo {
+  version: number
+  published_at: string
+  by_user?: string
+  by?: string
+  notes?: string
+  items?: KnowledgeItem[]
+}
+
+export interface KnowledgeProposal {
+  id: string
+  payload: Record<string, unknown>
+  provenance: string[]
+  approval_status: KnowledgeStatus
+  source_document?: string
+}
+
+export interface OntoGenerateConcept {
+  id?: string
+  label: string
+  ontology_layer: string
+  classification: string
+  provenance: string[]
+  approval_status?: string
+  definition?: string
+  relationships?: KnowledgeRel[]
+}
+
+export interface OntoGenerateDoc {
+  concepts: OntoGenerateConcept[]
+  process: Array<Record<string, unknown>>
+  summary: Record<string, number>
+  valid: boolean
+  errors: string[]
+  scope?: Record<string, unknown>
+}
+
+export interface KgValidateIssue {
+  kind: string
+  detail?: string
+  message?: string
+  edge?: string
+}
+
+export interface KgValidateReport {
+  summary: {
+    ok: boolean
+    edges: number
+    edges_sound: number
+    edges_with_orphans?: number
+    unresolved_references?: number
+    resolved_references?: number
+    duplicate_identities?: number
+  }
+  edges: Array<Record<string, unknown>>
+  issues: KgValidateIssue[]
+  identities?: Array<Record<string, unknown>>
+}
+
+/* ------------------------------------- Governed business Actions */
+export type ActionIndustry = 'cpg' | 'pharma' | 'retail'
+export type ActionOutcome = 'allowed' | 'denied' | 'needs_approval' | 'applied'
+
+export interface ActionRule {
+  effect: 'deny' | 'approval'
+  when: string
+  message: string
+  role?: string
+  policy?: string
+}
+
+export interface ActionDef {
+  id: string
+  label: string
+  entity: string
+  description: string
+  runners: string[]
+  set: Record<string, string | number>
+  rules: ActionRule[]
+  bound?: boolean
+  thing?: string | null
+  id_field?: string
+  status_field?: string
+  label_field?: string
+}
+
+export interface ActionPerson {
+  id: string
+  name: string
+  role: string
+}
+
+export interface ActionRole {
+  id: string
+  label: string
+}
+
+export interface ActionListing {
+  industry: ActionIndustry
+  roles: ActionRole[]
+  people: ActionPerson[]
+  actions: ActionDef[]
+  intro: string
+}
+
+export interface ActionOption {
+  id: string
+  label: string
+  status?: string
+}
+
+export interface ActionOptions {
+  entity: string
+  bound: boolean
+  thing?: string
+  options: ActionOption[]
+  message?: string
+  id_field?: string
+  label_field?: string
+  status_field?: string
+}
+
+export interface ActionTraceEntry {
+  effect: string
+  when: string
+  message: string
+  role?: string
+  policy?: string
+  fired: boolean
+}
+
+export interface ActionResult {
+  mode: 'dry_run' | 'run'
+  industry: string
+  action: ActionDef
+  person: ActionPerson
+  record: Record<string, unknown>
+  record_id: string
+  runner_ok: boolean
+  outcome: ActionOutcome
+  message: string
+  needed_role?: string
+  trace: ActionTraceEntry[]
+  set?: Record<string, unknown>
+  approval?: ActionApproval
+}
+
+export interface ActionApproval {
+  id: string
+  action_id: string
+  action_label?: string
+  record_id: string
+  record_label?: string
+  needed_role: string
+  requested_by: string
+  requested_by_role?: string
+  status: string
+  message?: string
+  created_at?: string
+  decided_by?: string
+  decided_at?: string
+  note?: string
+}
+
+export interface ActionApprovals {
+  waiting: ActionApproval[]
+  mine: ActionApproval[]
+  decided: ActionApproval[]
+}
+
+export interface ActionAuditEntry {
+  id: string
+  industry: string
+  action_id: string
+  record_id: string
+  outcome: string
+  by: string
+  role: string
+  detail: Record<string, unknown>
+  at: string
+}
+
+/* ------------------------------------- Ontology lifecycle + repository */
+export type LifecycleState = 'draft' | 'in_review' | 'changes_requested' | 'certified' | 'published'
+export type LifecycleAction = 'submit' | 'certify_self' | 'certify' | 'request_changes' | 'publish'
+
+export interface LifecycleHistoryEntry {
+  kind: string
+  key: string
+  decision: string
+  by: string
+  note: string
+  at: string
+}
+
+export interface DataHealth {
+  state: 'current' | 'stale' | 'unknown' | 'not_live'
+  label: string
+  data_changed?: boolean | null
+  last_refresh?: string | null
+  sources: Array<{
+    source_id: string
+    changed: boolean
+    rows_then: number | null
+    rows_now: number | null
+    rows_delta: number | null
+    built_at: string | null
+    missing: boolean
+  }>
+}
+
+export interface Lifecycle {
+  ontology_id: string
+  status: LifecycleState
+  label: string
+  recorded_status: LifecycleState
+  note: string
+  assigned_to: string
+  submitted_by: string | null
+  submitted_at: string | null
+  review_note: string
+  certified_by: string
+  certified_at: string | null
+  certify_note: string
+  cert_mode: 'reviewer' | 'self' | 'legacy' | 'auto' | null
+  live_version: number | null
+  live_ref: string | null
+  changes_since_live: { added: number; removed: number; changed: number; total: number }
+  allowed: LifecycleAction[]
+  owner: string
+  history: LifecycleHistoryEntry[]
+  versions: Array<{ version: number; published_at: string; by: string; notes: string; state: string }>
+  health: DataHealth
+  published?: string
+}
+
+export interface RepositoryItem {
+  id: string
+  ref: string
+  name: string
+  domain: string
+  owner: string
+  version: number
+  versions: number
+  published_at: string
+  published_by: string
+  certified_by: string | null
+  certified_at: string | null
+  cert_mode: 'reviewer' | 'self' | 'legacy' | 'auto' | null
+  sources: string[]
+  counts: { things: number; fields: number; links: number; metrics: number }
+  pending_changes: number
+  status: LifecycleState
+  status_label: string
+  health: DataHealth
+  mine: boolean
+}
+
+export interface RepositoryInbox {
+  to_review: Array<{ id: string; name: string; submitted_by: string; submitted_at: string; note: string }>
+  returned: Array<{ id: string; name: string; reviewer: string; note: string }>
+}
+
+export interface RepositoryResponse {
+  ontologies: RepositoryItem[]
+  count: number
+  inbox: RepositoryInbox
+}
+
+export interface RepositoryDetail extends Partial<RepositoryItem> {
+  history: Array<{
+    version: number
+    ref: string
+    published_at: string
+    published_by: string
+    notes: string
+    certified_by: string | null
+    certified_at: string | null
+    cert_mode: string | null
+    counts: { things: number; fields: number; links: number; metrics: number }
+    diff: { from: number; to: number; added: unknown[]; removed: unknown[]; changed: unknown[] } | null
+  }>
+}
+
+export type RefreshPolicy = 'off' | 'notify' | 'auto'
+
+export interface RefreshResult {
+  at: string
+  action: 'none' | 'sent_for_review' | 'draft_for_owner' | 'republished' | 'already_waiting' | 'error' | 'busy'
+  changed: boolean
+  summary?: string
+  material?: number
+  version?: number
+  error?: string
+}
+
+export interface RefreshState {
+  ontology: string
+  every_hours: number | null
+  policy: RefreshPolicy
+  last_check_at: string | null
+  last_refresh_at: string | null
+  last_result: RefreshResult | null
+  next_due_at: string | null
+  health: DataHealth
 }

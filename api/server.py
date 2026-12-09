@@ -15,7 +15,11 @@ there is no second implementation of a metric or a context pack.
 
 from __future__ import annotations
 
-import duckdb
+try:                                   # only the legacy DuckDB backend has this
+    from duckdb import OutOfMemoryException as _DuckOOM
+except Exception:                      # noqa: BLE001 - duckdb not installed
+    class _DuckOOM(Exception):
+        """Placeholder when DuckDB is not installed (Postgres backend)."""
 import json
 import logging
 import os
@@ -96,7 +100,8 @@ class RuleDecision(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    token: str = Field(min_length=1, max_length=512)
+    token: str = Field("", max_length=512)
+    email: str = Field("", max_length=320)
 
 
 class SourceRequest(BaseModel):
@@ -278,14 +283,18 @@ class Platform:
             job["steps"].append({"t": round(time.time() - job["started"], 1),
                                  "text": str(line).strip()})
 
+        from ontology import simple as _simple
+        managed = _simple.MANAGED.get()         # the request's lifecycle mode
+
         def run() -> None:
+            _simple.MANAGED.set(managed)        # a new thread starts without it
             try:
                 job["result"] = work(step)
                 job["status"] = "done"
             except RuntimeError as exc:
                 job["error"] = str(exc)
                 job["status"] = "failed"
-            except (MemoryError, duckdb.OutOfMemoryException) as exc:
+            except (MemoryError, _DuckOOM) as exc:
                 logger.exception("background %s ran out of memory", label)
                 job["error"] = memory_message(exc, len(self.layer.bundles))
                 job["status"] = "failed"
@@ -490,6 +499,63 @@ def _layer_source(platform: Platform, source: str | None):
     return None
 
 
+def _move_duckdb_graph_once(graph_path) -> None:
+    """First start on Postgres: copy the old DuckDB graph file across.
+
+    Runs only when the backend is Postgres, the graph's schema is still empty
+    and the old file exists. The file is opened read-only and left untouched,
+    so this is safe to repeat and nothing is lost if it fails; the error is
+    logged and the app starts (empty) rather than not at all."""
+    try:
+        from knowledge_graph.store import backend
+        if backend() != "postgres" or not graph_path:
+            return
+        path = Path(graph_path)
+        if path.suffix.lower() != ".duckdb" or not path.exists() or path.stat().st_size == 0:
+            return
+        import psycopg
+
+        from knowledge_graph.pg_store import pg_url, schema_for
+        schema = schema_for(path)
+        with psycopg.connect(pg_url(), autocommit=True) as con:
+            has = con.execute(
+                "SELECT to_regclass(%s) IS NOT NULL", [f'"{schema}".sources']).fetchone()[0]
+            rows = con.execute(f'SELECT count(*) FROM "{schema}".sources').fetchone()[0] if has else 0
+        if rows:
+            return                                   # already moved
+        logger.warning("moving the DuckDB graph %s into Postgres schema %r (one time)", path, schema)
+        from scripts.migrate_duckdb_to_postgres import migrate
+        report = migrate(path, schema)
+        logger.warning("graph moved to Postgres: %d tables, %s", len(report["tables"]),
+                       "all rows match" if report["ok"] else "SOME ROW COUNTS DIFFER")
+    except Exception:                                  # noqa: BLE001 - never block startup
+        logger.exception("moving the DuckDB graph into Postgres failed; "
+                         "run: python -m scripts.migrate_duckdb_to_postgres")
+
+
+def _start_scheduler(platform, stop: "threading.Event"):
+    """Re-check live ontologies on their schedules (STRATA_SCHEDULER=1; the
+    server entry point turns it on). Returns the thread, or None when off."""
+    if os.environ.get("STRATA_SCHEDULER", "").lower() not in ("1", "true", "yes"):
+        return None
+    every = float(os.environ.get("STRATA_SCHEDULER_TICK", "60"))
+
+    def loop() -> None:
+        from api.onto_routes import ai_client
+        from ontology import refresh
+        while not stop.wait(every):
+            try:
+                if not platform.warming:
+                    for done in refresh.tick(platform.layer, client_factory=ai_client):
+                        logger.info("scheduled refresh %s: %s", done["ontology"], done.get("action"))
+            except Exception:                         # noqa: BLE001 - the scheduler never dies
+                logger.exception("scheduled refresh failed")
+
+    thread = threading.Thread(target=loop, name="scheduler", daemon=True)
+    thread.start()
+    return thread
+
+
 def create_app(graph_path: str | Path | None = None,
                warm: bool = True) -> FastAPI:
     graph_path = graph_path or DEFAULT_GRAPH
@@ -497,24 +563,28 @@ def create_app(graph_path: str | Path | None = None,
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         platform = Platform(graph_path)
-        if warm:
-            # Re-opening every saved source can take minutes (and a rebuild
-            # after an upgrade longer). The API answers at once; sources
-            # appear as they finish, and /api/health says it is warming.
-            platform.warming = True
+        # Nothing slow happens before the API answers: the one-time move of an
+        # old DuckDB graph and the re-opening of sources both run in the
+        # background, and /api/health says "warming" until they finish.
+        platform.warming = bool(warm)
 
-            def warm_in_background() -> None:
-                try:
+        def start_in_background() -> None:
+            try:
+                _move_duckdb_graph_once(graph_path)
+                if warm:
                     platform.warm()
-                except Exception:                 # noqa: BLE001 - logged
-                    logger.exception("warm start failed")
-                finally:
-                    platform.warming = False
+            except Exception:                     # noqa: BLE001 - logged
+                logger.exception("warm start failed")
+            finally:
+                platform.warming = False
 
-            threading.Thread(target=warm_in_background, name="warm",
-                             daemon=True).start()
+        threading.Thread(target=start_in_background, name="warm",
+                         daemon=True).start()
         app.state.platform = platform
+        stop = threading.Event()
+        app.state.scheduler = _start_scheduler(platform, stop)
         yield
+        stop.set()
         platform.layer.close()
 
     app = FastAPI(title="Strata", version="1.0",
@@ -543,6 +613,17 @@ def create_app(graph_path: str | Path | None = None,
         return await call_next(request)
 
     @app.middleware("http")
+    async def managed_lifecycle(request: Request, call_next):
+        """Inside the app, a build or an edit changes the working draft; an
+        ontology goes live only through certify -> publish."""
+        from ontology import simple as _simple
+        token = _simple.MANAGED.set(True)
+        try:
+            return await call_next(request)
+        finally:
+            _simple.MANAGED.reset(token)
+
+    @app.middleware("http")
     async def api_token_guard(request: Request, call_next):
         if api_auth.allows(request):
             return await call_next(request)
@@ -551,21 +632,56 @@ def create_app(graph_path: str | Path | None = None,
                                                "message": "sign in: this server requires an "
                                                           "access token"}})
 
+    @app.middleware("http")
+    async def ontology_account_guard(request: Request, call_next):
+        """Signed-in accounts only reach their own ontology-scoped data."""
+        import re
+        email = api_auth.user_from(request)
+        if not email or request.method == "OPTIONS":
+            return await call_next(request)
+        path = request.url.path
+        m = re.match(
+            r"^/api/(?:onto|sem|kg|ctx|chat|trust|rules|impact|eo)/(?P<oid>[^/]+)",
+            path,
+        )
+        if not m:
+            return await call_next(request)
+        oid = m.group("oid")
+        if oid in {"ontologies", "steps", "demo", "build", "agents"}:
+            return await call_next(request)
+        try:
+            from ontology import registry as reg
+            reg.require_access(request.app.state.platform.layer.graph, oid, email)
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content={
+                "error": {"type": "NotFound", "message": str(exc).strip("'\"")}})
+        except Exception:  # noqa: BLE001 — platform may still be starting
+            pass
+        return await call_next(request)
+
     @app.post("/api/auth/login")
     def login(request: Request, body: LoginRequest):
-        if not api_auth.required():
-            return {"ok": True, "required": False}
-        if not api_auth.valid(body.token):
-            raise _error(401, "Unauthorized", "that access token is not valid")
-        response = JSONResponse(content={"ok": True, "required": True})
-        response.set_cookie(api_auth.COOKIE, body.token, httponly=True, samesite="lax",
-                            secure=request.url.scheme == "https", max_age=12 * 3600)
+        email = api_auth.normalize_email(body.email)
+        if not email:
+            raise _error(400, "BadRequest", "email is required")
+        if api_auth.required():
+            if not api_auth.valid(body.token):
+                raise _error(401, "Unauthorized", "that access token is not valid")
+        response = JSONResponse(content={"ok": True, "required": api_auth.required(),
+                                         "email": email})
+        secure = request.url.scheme == "https"
+        if api_auth.required():
+            response.set_cookie(api_auth.COOKIE, body.token, httponly=True, samesite="lax",
+                                secure=secure, max_age=12 * 3600)
+        response.set_cookie(api_auth.USER_COOKIE, email, httponly=True, samesite="lax",
+                            secure=secure, max_age=12 * 3600)
         return response
 
     @app.post("/api/auth/logout")
     def logout():
         response = JSONResponse(content={"ok": True})
         response.delete_cookie(api_auth.COOKIE)
+        response.delete_cookie(api_auth.USER_COOKIE)
         return response
 
     @app.get("/api/auth/check")
@@ -624,6 +740,14 @@ def create_app(graph_path: str | Path | None = None,
     sem_routes.register(app, platform, _error)
     from api import agent_routes
     agent_routes.register(app, platform, _error)
+    from api import knowledge_routes
+    knowledge_routes.register(app, platform, _error)
+    from api import action_routes
+    action_routes.register(app, platform, _error)
+    from api import lifecycle_routes
+    lifecycle_routes.register(app, platform, _error)
+    from backend.app.api.v2 import register as register_chat_v2
+    register_chat_v2(app, platform)
 
     # ---------------------------------------------------------- health
     @app.get("/api/health")
@@ -632,6 +756,7 @@ def create_app(graph_path: str | Path | None = None,
         configured = bool(os.environ.get("EYQ_INCUBATOR_ENDPOINT")
                           and os.environ.get("EYQ_INCUBATOR_KEY"))
         from api import auth as api_auth
+        from backend.app import config as chat_config
         return {"status": "ok", "graph": state.graph_path,
                 "auth": {"required": api_auth.required()},
                 "sources": state.layer.graph.source_ids(),
@@ -639,7 +764,12 @@ def create_app(graph_path: str | Path | None = None,
                         "model": os.environ.get("EYQ_MODEL", "gpt-5.2")},
                 "warm_errors": state.warm_errors,
                 "warming": state.warming,
-                "layers": list(api_layers.enabled())}
+                "layers": list(api_layers.enabled()),
+                "flags": {
+                    "chat.v2.enabled": chat_config.CHAT_V2_ENABLED,
+                    "report.export.xlsx": chat_config.REPORT_EXPORT_XLSX,
+                    "report.patch": chat_config.REPORT_PATCH,
+                }}
 
     @app.get("/api/bundle")
     def bundle(request: Request, layers: str = "", ontology: str | None = None, ui: bool = True):
@@ -907,6 +1037,8 @@ def create_app(graph_path: str | Path | None = None,
                 allow_draft=preview_draft, grain=grain)
         except KeyError as exc:
             raise _error(404, "MetricError", str(exc)) from exc
+        except ValueError as exc:
+            raise _error(400, "MetricError", str(exc)) from exc
 
     # --------------------------------------------------------- context
     @app.get("/api/context/suggestions")

@@ -17,6 +17,7 @@ the advanced accelerator but are not part of this flow.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import threading
@@ -27,7 +28,7 @@ from ontology import meaning as mn
 from ontology import metadata as md
 from ontology import registry as reg
 
-KEEP_KINDS = ("meaning", "note", "metadata", "customer_term")
+KEEP_KINDS = ("meaning", "note", "metadata", "customer_term", "customer_process")
 ENGINE = [("profile", "ontology.profile", "profile_ontology", "Profiling every column"),
           ("concepts", "ontology.concepts", "propose_concepts", "Finding the business things"),
           ("mapping", "ontology.mapping", "map_properties", "Reading what each field holds"),
@@ -361,16 +362,29 @@ def _role_from_type(data_type: str, column: str) -> str:
     return "category"
 
 
-def _approve_and_publish(layer, ontology_id: str, notes: str) -> int:
+# Inside the app (an HTTP request) the lifecycle is in charge: a build or an
+# edit changes the working draft and saves a draft snapshot, and an ontology only
+# goes live through certify -> publish (ontology/lifecycle.py). Library code and
+# scripts keep the older behaviour: every build/edit publishes straight away.
+MANAGED = contextvars.ContextVar("strata_managed_lifecycle", default=False)
+
+
+def _approve_and_publish(layer, ontology_id: str, notes: str,
+                         publish: bool | None = None) -> int:
+    """Approve what the build proposed and save a version. ``publish`` False
+    saves a draft snapshot (not live); None follows the lifecycle flag."""
     graph = layer.graph
+    live = (not MANAGED.get()) if publish is None else publish
+    state = "published" if live else "draft"
     with graph.lock:
         graph.con.execute("UPDATE eo_items SET status = 'approved' WHERE ontology_id = ?"
                           " AND status = 'proposed'", [ontology_id])
     from ontology import publish as pub
     has_data = bool(reg.get(graph, ontology_id)["sources"])
     if has_data:
-        return pub.publish_version(layer, ontology_id, by=BUILDER, notes=notes)["version"]
-    return reg.publish(graph, ontology_id, by=BUILDER, notes=notes)["version"]
+        return pub.publish_version(layer, ontology_id, by=BUILDER, notes=notes,
+                                   state=state)["version"]
+    return reg.publish(graph, ontology_id, by=BUILDER, notes=notes, state=state)["version"]
 
 
 def build(layer, ontology_id: str, client=None, progress=None) -> dict:
@@ -455,12 +469,40 @@ def build(layer, ontology_id: str, client=None, progress=None) -> dict:
         _model_only(graph, ontology_id, meta)
         summary = {"tables": len(meta["tables"]), "ai": {"used": False, "calls": 0,
                                                          "errors": [], "model": None}}
+    # Domain + Process foundation, then customer process overrides, then remap
+    # Data things onto activities (data-first draft is already written above).
+    repo_name = (reg.get_item(graph, ontology_id, "meaning", "knowledge:repository",
+                              missing_ok=True) or {"payload": {}})["payload"].get("name")
+    if repo_name:
+        t0 = time.perf_counter()
+        try:
+            from knowledge import remap as _remap
+            remap_out = _remap.remap(graph, ontology_id, repo_name, progress=say)
+            summary["process"] = remap_out
+        except Exception as exc:  # noqa: BLE001 — foundation must not fail the build
+            say(f"Process remap skipped: {type(exc).__name__}: {str(exc)[:160]}")
+            summary["process"] = {"error": str(exc)[:200]}
+        steps.append({"id": "process_remap", "seconds": round(time.perf_counter() - t0, 2)})
+    # Query-history hints (joins + draft SQL measures).
+    t0 = time.perf_counter()
+    try:
+        from ontology import query_history as qh
+        qh_out = qh.apply_to_build(layer, ontology_id, progress=say)
+        if qh_out.get("joins_applied") or qh_out.get("measures_seeded"):
+            summary["query_history"] = qh_out
+    except Exception as exc:  # noqa: BLE001
+        say(f"Query history skipped: {type(exc).__name__}: {str(exc)[:160]}")
+        summary["query_history"] = {"error": str(exc)[:200]}
+    steps.append({"id": "query_history", "seconds": round(time.perf_counter() - t0, 2)})
     version = _approve_and_publish(layer, ontology_id, "automatic build")
     seconds = round(time.perf_counter() - started, 2)
     record = {"at": _now(), "seconds": seconds, "steps": steps, "version": version,
               **summary}
     reg.put(graph, ontology_id, "meaning", "build:last", record, fact=True)
-    say(f"Published version {version} in {seconds}s")
+    if MANAGED.get():
+        say(f"Saved draft {version} in {seconds}s: review, certify and publish it to make it live")
+    else:
+        say(f"Published version {version} in {seconds}s")
     return {"ontology": ontology_id, "version": version, "seconds": seconds,
             "summary": summary}
 
@@ -476,7 +518,12 @@ def create_and_build(layer, name: str, sources: list[str], metadata: list[str] |
                      domain: str = "", problem: str = "", client=None, progress=None,
                      ontology_id: str | None = None, mode: str = "data",
                      repository: str | None = None,
-                     customer_glossary: str | None = None) -> dict:
+                     customer_glossary: str | None = None,
+                     customer_process: str | None = None,
+                     process_paths: list[str] | None = None,
+                     query_history: str | None = None,
+                     query_history_paths: list[str] | None = None,
+                     owner_email: str | None = None) -> dict:
     graph = layer.graph
     if mode not in BUILD_MODES:
         raise ValueError(f"mode must be one of {', '.join(BUILD_MODES)}")
@@ -498,7 +545,8 @@ def create_and_build(layer, name: str, sources: list[str], metadata: list[str] |
     with _CREATE_LOCK:
         oid = ontology_id or unique_id(graph, name)
         reg.create(graph, oid, name=name or oid, problem=problem, domain=domain,
-                   sources=[{"source_id": s} for s in sources])
+                   sources=[{"source_id": s} for s in sources],
+                   owner_email=owner_email)
     try:
         for meta in metas:
             reg.put(graph, oid, "metadata", meta["file"], meta, fact=True)
@@ -509,6 +557,14 @@ def create_and_build(layer, name: str, sources: list[str], metadata: list[str] |
         if customer_glossary:
             from knowledge import customer as kc
             kc.store(graph, oid, kc.parse_glossary(customer_glossary), by="you")
+        if customer_process or process_paths:
+            from knowledge import customer_process as kcp
+            kcp.store(graph, oid, notes=customer_process or "",
+                      paths=list(process_paths or []), by="you")
+        if query_history or query_history_paths:
+            from ontology import query_history as qh
+            qh.store(graph, oid, text=query_history or "",
+                     paths=list(query_history_paths or []), by="you")
         return build(layer, oid, client=client, progress=progress)
     except Exception:
         reg.delete_ontology(graph, oid)
@@ -566,7 +622,7 @@ def personal_kind(*texts) -> str | None:
 
 
 def view(graph, ontology_id: str, version: int | None = None,
-         published: bool = False) -> dict:
+         published: bool = False, draft: bool = False) -> dict:
     """The ontology in plain words, for the screen, Nexus and agents.
 
     By default it reads the live registry (what the screen edits). With
@@ -575,14 +631,15 @@ def view(graph, ontology_id: str, version: int | None = None,
     made from changes (ontology/cache.py)."""
     from ontology import cache
     reg.get(graph, ontology_id)                    # an unknown id is a KeyError, never cached
-    return cache.remember(graph, "view", ontology_id, (version, bool(published)),
-                          lambda: _view(graph, ontology_id, version, published))
+    return cache.remember(graph, "view", ontology_id, (version, bool(published), bool(draft)),
+                          lambda: _view(graph, ontology_id, version, published, draft))
 
 
-def _view(graph, ontology_id: str, version: int | None, published: bool) -> dict:
+def _view(graph, ontology_id: str, version: int | None, published: bool,
+          draft: bool = False) -> dict:
     onto = reg.get(graph, ontology_id)
     if published or version is not None:
-        snap = reg.version(graph, ontology_id, version)
+        snap = reg.version(graph, ontology_id, version, allow_draft=draft)
         frozen = [{**i, "status": "approved"} for i in snap["items"]]
 
         def items(kind):
@@ -614,6 +671,13 @@ def _view(graph, ontology_id: str, version: int | None, published: bool) -> dict
                        "by": m.get("by", "engine"), "tables": c.get("members", []),
                        "records": sum(profiles.get(t, {}).get("rows", 0)
                                       for t in c.get("members", [])) or int(m.get("records") or 0),
+                       "certified": bool(m.get("certified")),
+                       "certified_at": m.get("certified_at"),
+                       "certified_by": m.get("certified_by"),
+                       "process_activity": m.get("process_activity"),
+                       "process_stage": m.get("process_stage"),
+                       "process_predicate": m.get("process_predicate"),
+                       "process_edges": list(m.get("process_edges") or []),
                        "fields": []})
     by_key = {t["key"]: t for t in things}
     concept_of = {}
@@ -636,6 +700,9 @@ def _view(graph, ontology_id: str, version: int | None, published: bool) -> dict
         field["role_label"] = mn.ROLES.get(m.get("role"), m.get("role"))
         field["personal"] = personal_kind(m.get("column"), m.get("label"))
         field["links_to"] = thing_of_table.get(ref) if ref else None
+        field["certified"] = bool(m.get("certified"))
+        field["certified_at"] = m.get("certified_at")
+        field["certified_by"] = m.get("certified_by")
         if field["links_to"] and str(field.get("proof") or "").startswith("values match"):
             # Name the target the way the screen does, not by its raw table.
             field["proof"] = f"values match {field['links_to']} in the data"
@@ -648,23 +715,41 @@ def _view(graph, ontology_id: str, version: int | None, published: bool) -> dict
     for thing in things:
         thing["fields"].sort(key=lambda f: (f["table"], order.get(f["role"], 3), f["column"]))
     links = []
+    process_links = []
     for item in items("relationship"):
         if item["status"] == "rejected":
             continue
         p = item["payload"]
+        if p.get("process_edge") or p.get("kind") == "process" or str(item["key"]).startswith("process:"):
+            thing = by_key.get(p.get("from_concept"), {})
+            process_links.append({
+                "key": item["key"],
+                "thing": thing.get("name") or p.get("from") or p.get("from_concept"),
+                "thing_key": p.get("from_concept"),
+                "predicate": p.get("verb") or "produces",
+                "activity_id": p.get("process_activity"),
+                "activity_name": p.get("to") or p.get("process_stage"),
+                "stage": p.get("process_stage"),
+                "check": p.get("check") or "verified",
+                "proof": item["evidence"][:3],
+            })
+            continue
         a = by_key.get(p.get("from_concept"), {}).get("name") or p.get("from_concept")
         b = by_key.get(p.get("to_concept"), {}).get("name") or p.get("to_concept")
+        matched = p.get("matched")
+        check = p.get("check") or ("verified" if (matched or 0) >= 0.95
+                                   else "unchecked" if matched is None
+                                   else "conflict")
         links.append({"key": item["key"], "from_thing": a, "to_thing": b,
                       "from": p.get("from"), "to": p.get("to"),
                       "cardinality": p.get("cardinality") or "many-to-one",
                       "label": _link_label(a, b, p.get("cardinality"), p.get("verb")),
                       "verb": p.get("verb"), "triples": p.get("triples"),
                       "relation": p.get("relation"),
-                      "match": p.get("matched"), "declared": p.get("declared"),
-                      "check": p.get("check") or ("verified" if (p.get("matched") or 0) >= 0.95
-                                                  else "unchecked" if p.get("matched") is None
-                                                  else "conflict"),
-                      "proof": item["evidence"][:3]})
+                      "match": matched, "declared": p.get("declared"),
+                      "check": check,
+                      "proof": item["evidence"][:3],
+                      "data_proved": check == "verified" or (matched or 0) >= 0.95})
     rejected_links = []
     for link in list(links):
         target = rv.link_target(link)
@@ -688,7 +773,29 @@ def _view(graph, ontology_id: str, version: int | None, published: bool) -> dict
     for m in (meta or {}).get("measures", []):
         table = next((t for t in things if any(
             md.norm(x.rsplit(".", 1)[-1]) == md.norm(m["table"]) for x in t["tables"])), None)
-        calculations.append({**m, "thing": table["name"] if table else m["table"]})
+        calculations.append({
+            **m, "thing": table["name"] if table else m["table"],
+            "status": "imported", "source": "metadata",
+        })
+    # Certified / draft SQL attributes attached to terms
+    for item in items("meaning"):
+        if not item["key"].startswith("sql_attr:"):
+            continue
+        p = item["payload"] or {}
+        thing = by_key.get(p.get("thing"), {})
+        calculations.append({
+            "key": item["key"],
+            "name": p.get("name"),
+            "expression": p.get("expression"),
+            "description": p.get("description") or "",
+            "thing": thing.get("name") or p.get("thing_name") or p.get("thing"),
+            "thing_key": p.get("thing"),
+            "status": p.get("status") or "draft",
+            "certified_at": p.get("certified_at"),
+            "certified_by": p.get("certified_by"),
+            "validated": bool(p.get("validated")),
+            "source": "term",
+        })
     notes = sorted(({**i["payload"], "key": i["key"]}
                     for i in items("note")),
                    key=lambda n: n.get("at", ""))
@@ -718,9 +825,15 @@ def _view(graph, ontology_id: str, version: int | None, published: bool) -> dict
                     "links": len(links), "checks": counts, "by": by_count,
                     # The one number the pitch rests on: how much of this
                     # ontology the data itself confirmed (not the AI's word).
-                    "confirmed_pct": confirmed_pct(counts)},
+                    "confirmed_pct": confirmed_pct(counts),
+                    "certified_things": sum(1 for t in things if t.get("certified")),
+                    "certified_fields": sum(1 for t in things for f in t["fields"]
+                                           if f.get("certified")),
+                    "process_edges": len(process_links),
+                    "sql_attributes": sum(1 for c in calculations if c.get("source") == "term")},
         "things": sorted(things, key=lambda t: t["name"].lower()),
         "links": links, "rejected_links": rejected_links, "hierarchies": hierarchies,
+        "process_links": process_links,
         "calculations": calculations, "notes": notes, "findings": findings,
     }
     rv.mark_spots(out, reviewed)

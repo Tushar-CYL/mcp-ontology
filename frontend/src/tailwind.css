@@ -1,0 +1,4 @@
+/* Utilities only. Preflight is omitted so the rest of the app keeps its own CSS. */
+@layer theme, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);

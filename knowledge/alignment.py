@@ -53,6 +53,7 @@ def align(view: dict, repo: Repository) -> dict:
 
     return {
         "repository": repo.subdomain or repo.domain,
+        "repository_key": repo.name or None,
         "concepts_matched": len(concept_thing),
         "concepts_total": len(repo.all()),
         "links_expected": expected,

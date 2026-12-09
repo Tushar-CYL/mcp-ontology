@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { BadgeCheck, ChevronDown, CircleHelp, Plus, Scale, SearchX, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { api, describeError } from '../../api/client'
-import type { SemCard, SemDecision } from '../../api/types'
+import type { SemCard, SemDecision, SemOverview } from '../../api/types'
+import { AskAboutButton, LayerAskAssistant } from '../../components/LayerAskAssistant'
 import { Button } from '../../components/Button'
 import { EChart } from '../../components/EChart'
 import { EmptyState } from '../../components/EmptyState'
@@ -11,15 +12,31 @@ import { LoadingState } from '../../components/LoadingState'
 import { PageHeader } from '../../components/PageHeader'
 import { ProofMark } from '../../components/ProofMark'
 import { SuggestionChips } from '../../components/SuggestionChips'
-import { TrustPanel } from '../../components/TrustPanel'
-import { UseElsewhere } from '../../components/UseElsewhere'
 import { WhatDepends } from '../../components/WhatDepends'
 import { useToast } from '../../context/ToastContext'
 import { useAsync } from '../../hooks/useAsync'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { useSuggestions } from '../../hooks/useSuggestions'
 import { cx } from '../../utils/cx'
+import { formatCount } from '../../utils/onto'
 import { chartOption, compact, sparkOption } from '../context/charts'
+
+function semanticSuggestions(name: string, o: SemOverview): string[] {
+  const certified = o.metrics.filter((m) => m.status === 'certified')
+  const proposed = o.metrics.filter((m) => m.status === 'proposed')
+  const out = [
+    `Which certified metrics can I trust in ${name}?`,
+    `Explain the difference between certified and proposed metrics in ${name}.`,
+  ]
+  for (const m of certified.slice(0, 2)) {
+    out.push(`What is ${m.title}, and how is it calculated?`)
+  }
+  for (const m of proposed.slice(0, 2)) {
+    out.push(`Should we certify ${m.title}, and what would that unlock?`)
+  }
+  if (o.summary.drift) out.push('Which metrics need a check because of drift?')
+  return out.filter((t, i, a) => a.indexOf(t) === i).slice(0, 6)
+}
 
 /**
  * The Semantic tool: one governed number per business word. Pictures first:
@@ -80,7 +97,9 @@ function Workspace({ oid, name, choices, onSwitch }: {
   const [tick, setTick] = useState(0)
   const state = useAsync((signal) => api.semOverview(oid, signal), [oid, tick])
   const [open, setOpen] = useState<string | null>(null)
+  const [seedAsk, setSeedAsk] = useState<string | null>(null)
   const reload = () => setTick((t) => t + 1)
+  const openAsk = (q: string) => setSeedAsk(q)
 
   if (state.initialLoading && !state.data) return <div className="page"><LoadingState label="Working out your business metrics" /></div>
   if (!state.data) {
@@ -99,58 +118,98 @@ function Workspace({ oid, name, choices, onSwitch }: {
   const proposed = o.metrics.filter((m) => m.status === 'proposed')
 
   return (
-    <div className="page">
-      <PageHeader eyebrow="Semantic" title={name}
-        description="One governed number per business word, computed the same way everywhere: screens, agents and Excel."
-        actions={choices.length > 1 ? (
-          <select className="input" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
-            {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
-        ) : null} />
+    <div className="page page--fill layer-with-ask">
+      <div className="layer-shell">
+        <div className="layer-shell__main">
+          <PageHeader title={name}
+            actions={choices.length > 1 ? (
+              <select className="input" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
+                {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select>
+            ) : null} />
 
+          <p className="sem-summary">
+            <span><BadgeCheck size={15} aria-hidden="true" /> <b>{o.summary.certified}</b> certified</span>
+            <span><CircleHelp size={15} aria-hidden="true" /> <b>{o.summary.proposed}</b> proposed</span>
+            {o.summary.drift ? <span className="is-warn"><TriangleAlert size={15} aria-hidden="true" /> <b>{o.summary.drift}</b> to check</span> : null}
+            <AskAboutButton onClick={() => openAsk(
+              `Which certified metrics can I trust in ${name}, and which proposed ones still need certification?`,
+            )} />
+          </p>
 
-      <p className="sem-summary">
-        <span><BadgeCheck size={15} aria-hidden="true" /> <b>{o.summary.certified}</b> certified</span>
-        <span><CircleHelp size={15} aria-hidden="true" /> <b>{o.summary.proposed}</b> proposed</span>
-        {o.summary.drift ? <span className="is-warn"><TriangleAlert size={15} aria-hidden="true" /> <b>{o.summary.drift}</b> to check</span> : null}
-      </p>
+          {o.decisions.map((d) => <Decision key={d.word} oid={oid} d={d} onDone={(n) => { reload(); setOpen(n) }} />)}
 
-      {o.decisions.map((d) => <Decision key={d.word} oid={oid} d={d} onDone={(n) => { reload(); setOpen(n) }} />)}
+          {open ? <MetricPanel key={open} oid={oid} name={open} onClose={() => setOpen(null)} onChange={reload} /> : null}
 
-      {open ? <MetricPanel key={open} oid={oid} name={open} onClose={() => setOpen(null)} onChange={reload} /> : null}
+          {certified.length ? <h2 className="sem-h">Certified</h2> : null}
+          <section className="sem-grid">
+            {certified.map((m) => (
+              <MetricCard key={m.name} m={m} active={open === m.name}
+                onOpen={() => setOpen(m.name)}
+                onAskAbout={() => openAsk(
+                  `Explain the certified metric "${m.title}" in ${name}: definition, value, owner, and what questions I should ask next.`,
+                )} />
+            ))}
+          </section>
+          {proposed.length ? <h2 className="sem-h">Proposed from your ontology</h2> : null}
+          <section className="sem-grid">
+            {proposed.map((m) => (
+              <MetricCard key={m.name} m={m} active={open === m.name}
+                onOpen={() => setOpen(m.name)}
+                onAskAbout={() => openAsk(
+                  `Explain the proposed metric "${m.title}" in ${name}: what it measures, why certify it, and what to ask next.`,
+                )} />
+            ))}
+          </section>
 
-      {certified.length ? <h2 className="sem-h">Certified</h2> : null}
-      <section className="sem-grid">{certified.map((m) => <MetricCard key={m.name} m={m} active={open === m.name} onOpen={() => setOpen(m.name)} />)}</section>
-      {proposed.length ? <h2 className="sem-h">Proposed from your ontology</h2> : null}
-      <section className="sem-grid">{proposed.map((m) => <MetricCard key={m.name} m={m} active={open === m.name} onOpen={() => setOpen(m.name)} />)}</section>
-
-      <AddInWords oid={oid} refresh={o.metrics.length} onAdded={(n) => { reload(); setOpen(n) }} />
-
-      <TrustPanel oid={oid} layer="semantic" here={['semantic']} />
-      <UseElsewhere layer="semantic" oid={oid} />
+          <AddInWords oid={oid} refresh={o.metrics.length} onAdded={(n) => { reload(); setOpen(n) }} />
+        </div>
+        <LayerAskAssistant
+          oid={oid}
+          layer="semantic"
+          seedQuestion={seedAsk}
+          onSeedConsumed={() => setSeedAsk(null)}
+          suggestions={semanticSuggestions(name, o)}
+          stats={(
+            <p>
+              I see <b>{formatCount(o.summary.certified)}</b> certified
+              {' '}· <b>{formatCount(o.summary.proposed)}</b> proposed
+              {o.summary.drift ? <> · <b>{formatCount(o.summary.drift)}</b> to check</> : null}.
+            </p>
+          )}
+        />
+      </div>
     </div>
   )
 }
 
-function MetricCard({ m, active, onOpen }: { m: SemCard; active: boolean; onOpen: () => void }) {
+function MetricCard({ m, active, onOpen, onAskAbout }: {
+  m: SemCard
+  active: boolean
+  onOpen: () => void
+  onAskAbout: () => void
+}) {
   const spark = useMemo(() => (m.trend.length > 2 ? sparkOption(m.trend) : null), [m.trend])
   const proof = m.drift.length ? 'disagrees' : m.status === 'certified' ? 'person' : 'guess'
   const proofLabel = m.drift.length ? 'Needs a check' : m.status === 'certified'
     ? (m.owner ? `Certified by ${m.owner}` : 'Certified') : 'AI draft'
   return (
-    <button type="button" className={cx('sem-card', active && 'is-active', m.drift.length > 0 && 'is-drift')} onClick={onOpen}>
-      <span className="sem-card__top">
-        <span className="sem-card__title">{m.title}</span>
-        <ProofMark kind={proof} size="sm" label={proofLabel} />
-      </span>
-      {m.company_meaning ? (
-        <ProofMark kind="company" size="sm" label="Company meaning" detail={m.company_meaning}
-          className="sem-card__delta" />
-      ) : null}
-      <span className="sem-card__value">{fmt(m.value, m.unit)}</span>
-      {spark ? <EChart option={spark} ariaLabel={`${m.title} trend`} height={44} /> : <span className="sem-card__nospark" />}
-      {m.synonyms.length ? <span className="sem-card__also">also: {m.synonyms.slice(0, 3).join(', ')}</span> : null}
-    </button>
+    <div className="sem-card-wrap">
+      <button type="button" className={cx('sem-card', active && 'is-active', m.drift.length > 0 && 'is-drift')} onClick={onOpen}>
+        <span className="sem-card__top">
+          <span className="sem-card__title">{m.title}</span>
+          <ProofMark kind={proof} size="sm" label={proofLabel} />
+        </span>
+        {m.company_meaning ? (
+          <ProofMark kind="company" size="sm" label="Company meaning" detail={m.company_meaning}
+            className="sem-card__delta" />
+        ) : null}
+        <span className="sem-card__value">{fmt(m.value, m.unit)}</span>
+        {spark ? <EChart option={spark} ariaLabel={`${m.title} trend`} height={44} /> : <span className="sem-card__nospark" />}
+        {m.synonyms.length ? <span className="sem-card__also">also: {m.synonyms.slice(0, 3).join(', ')}</span> : null}
+      </button>
+      <AskAboutButton onClick={onAskAbout} />
+    </div>
   )
 }
 

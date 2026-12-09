@@ -1,0 +1,1 @@
+"""Guarded SQL path."""

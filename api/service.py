@@ -65,6 +65,52 @@ def _tables_only(schema) -> bool:
     return graph_shaped and rows > limit and bool(names)
 
 
+# ------------------------------------------------------- open cache
+# Bump when connect/discover change what they produce, so old entries are
+# recomputed instead of reused.
+OPEN_CACHE_VERSION = "1"
+
+
+def _open_signature(origin: str) -> str | None:
+    """A cheap fingerprint of a local source: every file's path, size and
+    modified time. None for URLs/databases (always read fresh)."""
+    import hashlib
+    from pathlib import Path as _P
+    try:
+        p = _P(origin)
+        if not p.exists():
+            return None
+        files = [p] if p.is_file() else sorted(f for f in p.iterdir() if f.is_file())
+        parts = [OPEN_CACHE_VERSION, str(p.resolve())]
+        for f in files:
+            st = f.stat()
+            parts.append(f"{f.name}|{st.st_size}|{st.st_mtime_ns}")
+        return hashlib.sha1(" ; ".join(parts).encode()).hexdigest()
+    except OSError:
+        return None
+
+
+def _open_cache_get(graph, sig: str):
+    import pickle
+    try:
+        graph.con.execute("CREATE TABLE IF NOT EXISTS open_cache "
+                          "(sig VARCHAR PRIMARY KEY, blob BLOB)")
+        raw = graph.one("SELECT blob FROM open_cache WHERE sig = ?", [sig])
+        return pickle.loads(bytes(raw)) if raw is not None else None
+    except Exception:  # noqa: BLE001 - a cache miss, never an error
+        return None
+
+
+def _open_cache_put(graph, sig: str, value) -> None:
+    import pickle
+    try:
+        blob = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+        graph.con.execute("DELETE FROM open_cache WHERE sig = ?", [sig])
+        graph.con.execute("INSERT INTO open_cache VALUES (?, ?)", [sig, blob])
+    except Exception:  # noqa: BLE001 - caching is an optimisation
+        pass
+
+
 class MiddleLayer:
     """A graph plus the sources it was built from. One object, no globals."""
 
@@ -87,11 +133,21 @@ class MiddleLayer:
         """
         say = progress or (lambda _line: None)
         say("reading the source")
-        schema = connect(origin)
-        hidden = hide_copies(schema)
-        if hidden:
-            say(f"kept {len(hidden)} copies out of the graph")
-        onto = discover(schema)
+        sig = None if rebuild else _open_signature(origin)
+        cached = _open_cache_get(self.graph, sig) if sig else None
+        if cached is not None:
+            # Unchanged files: reuse what reading, de-duplicating and discovery
+            # found last time, instead of re-profiling millions of rows.
+            schema, hidden, onto = cached
+            say("source unchanged since last start")
+        else:
+            schema = connect(origin)
+            hidden = hide_copies(schema)
+            if hidden:
+                say(f"kept {len(hidden)} copies out of the graph")
+            onto = discover(schema)
+            if sig:
+                _open_cache_put(self.graph, sig, (schema, hidden, onto))
         name = source or schema.name
         say(f"found {len(onto.classes)} kinds of thing and "
             f"{len(onto.relations)} candidate links")

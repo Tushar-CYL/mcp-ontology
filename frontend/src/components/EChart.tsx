@@ -1,7 +1,11 @@
 import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts/core'
-import { BarChart, GraphChart, LineChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import {
+  BarChart, GraphChart, HeatmapChart, LineChart, PieChart, RadarChart, ScatterChart, TreemapChart,
+} from 'echarts/charts'
+import {
+  GridComponent, LegendComponent, RadarComponent, TitleComponent, TooltipComponent, VisualMapComponent,
+} from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { EChartsCoreOption } from 'echarts/core'
 import { cx } from '../utils/cx'
@@ -10,10 +14,18 @@ import { cx } from '../utils/cx'
 echarts.use([
   BarChart,
   GraphChart,
+  HeatmapChart,
   LineChart,
+  PieChart,
+  RadarChart,
+  ScatterChart,
+  TreemapChart,
   GridComponent,
   LegendComponent,
+  RadarComponent,
+  TitleComponent,
   TooltipComponent,
+  VisualMapComponent,
   CanvasRenderer,
 ])
 
@@ -29,6 +41,8 @@ interface EChartProps {
   className?: string
   onEvents?: Record<string, ChartEventHandler>
   notMerge?: boolean
+  /** Receives the chart instance once ready (e.g. to export a PNG). */
+  onReady?: (chart: ChartInstance) => void
 }
 
 export function EChart({
@@ -38,9 +52,12 @@ export function EChart({
   className,
   onEvents,
   notMerge = true,
+  onReady,
 }: EChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<ChartInstance | null>(null)
+  const readyRef = useRef(onReady)
+  readyRef.current = onReady
 
   useEffect(() => {
     const element = containerRef.current
@@ -48,6 +65,7 @@ export function EChart({
 
     const chart = echarts.init(element)
     chartRef.current = chart
+    readyRef.current?.(chart)
     const observer = new ResizeObserver(() => chart.resize())
     observer.observe(element)
 

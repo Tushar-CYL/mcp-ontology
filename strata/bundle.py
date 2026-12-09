@@ -22,7 +22,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CODE = ("agent", "api", "context", "knowledge_graph", "ontology", "review", "semantic", "strata")
+CODE = ("agent", "api", "backend", "context", "knowledge", "knowledge_graph", "ontology",
+        "review", "semantic", "strata")
 FILES = ("run_server.py", "requirements.txt", "pyproject.toml", "README.txt", ".env.example")
 SKIP_DIRS = {"__pycache__", ".pytest_cache", "node_modules"}
 
@@ -41,7 +42,7 @@ def _start_bat(layers: str) -> str:
         "  .venv\\Scripts\\python.exe -m pip install -r requirements.txt || (pause & exit /b 1)",
         ")",
         "if not exist .env if exist .env.example copy .env.example .env >nul",
-        f".venv\\Scripts\\python.exe run_server.py --no-build{flag} %*",
+        f".venv\\Scripts\\python.exe run_server.py --no-build --embedded{flag} %*",
         "pause", ""])
 
 
@@ -60,7 +61,7 @@ def _start_sh(layers: str) -> str:
         "  .venv/bin/python -m pip install -r requirements.txt",
         "fi",
         "[ -f .env ] || { [ -f .env.example ] && cp .env.example .env; } || true",
-        f"exec .venv/bin/python run_server.py --no-build{flag} \"$@\"", ""])
+        f"exec .venv/bin/python run_server.py --no-build --embedded{flag} \"$@\"", ""])
 
 
 def _readme(layers: tuple[str, ...], ontology: dict | None, has_ui: bool) -> str:

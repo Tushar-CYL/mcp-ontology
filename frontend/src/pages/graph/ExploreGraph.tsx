@@ -203,7 +203,7 @@ function buildTables(o: KgOverview): { nodes: Bubble[]; links: Link[] } {
     fields: t.columns.length,
     records: t.rows ?? undefined,
     tables: [t.table],
-    description: t.thing ? `Maps to the business term ${t.thing}.` : 'A table from your connected data.',
+    description: t.thing ? `Maps to ${t.thing}.` : 'A table from your connected data.',
   }))
   const byThing = new Map<string, string[]>()
   for (const t of tables) {

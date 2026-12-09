@@ -9,13 +9,21 @@ preserved (DuckDB's own first suggestion for memory-heavy loads).
 
 from __future__ import annotations
 
-from knowledge_graph.store import memory_settings, open_graph
+import pytest
+
+from knowledge_graph.store import backend, memory_settings, open_graph
+
+# Spill directory and memory limit are DuckDB knobs; Postgres manages its own
+# memory (work_mem) and has neither setting.
+duckdb_only = pytest.mark.skipif(backend() == "postgres",
+                                 reason="DuckDB-only setting; not used on Postgres")
 
 
 def _setting(graph, name):
     return graph.one(f"SELECT current_setting('{name}')")
 
 
+@duckdb_only
 def test_a_file_graph_spills_next_to_itself(tmp_path):
     g = open_graph(str(tmp_path / "g.duckdb"))
     try:
@@ -36,6 +44,7 @@ def test_tiny_and_huge_machines_get_sane_limits():
     assert memory_settings(total_bytes=256 * 1024 ** 3, cores=64)["threads"] == 8
 
 
+@duckdb_only
 def test_the_limit_can_be_set_by_the_operator(tmp_path, monkeypatch):
     monkeypatch.setenv("STRATA_DUCKDB_MEMORY", "3GB")
     monkeypatch.setenv("STRATA_DUCKDB_THREADS", "2")
