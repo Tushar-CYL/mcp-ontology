@@ -59,13 +59,18 @@ CREATE TABLE IF NOT EXISTS relations (
     UNIQUE (source_id, name)
 );
 
+-- No PRIMARY KEY / UNIQUE on nodes and edges on purpose. DuckDB builds those as
+-- ART indexes that live entirely in RAM and cannot spill to disk, so on a big
+-- source they run the machine out of memory. The build dedups every node
+-- (row_number() ... WHERE rn = 1) and every edge (SELECT DISTINCT) in SQL, which
+-- DuckDB spills to disk, so the rows are already unique without a constraint.
+-- Lookups become hash joins, which also spill. The graph is bounded by disk.
 CREATE TABLE IF NOT EXISTS nodes (
-    id          BIGINT PRIMARY KEY,
+    id          BIGINT NOT NULL,
     class       SMALLINT NOT NULL,
     nkey        VARCHAR NOT NULL,
     source_id   VARCHAR NOT NULL DEFAULT '',
-    props       JSON,
-    UNIQUE (source_id, class, nkey)
+    props       JSON
 );
 
 CREATE TABLE IF NOT EXISTS edges (
@@ -74,11 +79,9 @@ CREATE TABLE IF NOT EXISTS edges (
     dst         BIGINT NOT NULL,
     source_id   VARCHAR NOT NULL DEFAULT '',
     -- '-infinity' means "no start recorded", so the edge is true at every
-    -- instant. NOT NULL because it is part of the key: the same link can
-    -- exist on many days and each is its own row.
+    -- instant. The same link can exist on many days and each is its own row.
     valid_from  TIMESTAMP NOT NULL DEFAULT '-infinity',
-    valid_to    TIMESTAMP,
-    PRIMARY KEY (src, rel, dst, valid_from)
+    valid_to    TIMESTAMP
 );
 
 -- What each graph was built from, so an unchanged source opens instantly.

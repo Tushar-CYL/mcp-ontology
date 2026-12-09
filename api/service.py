@@ -63,17 +63,19 @@ def _build_row_cap() -> int:
 
 
 def _tables_only(schema) -> bool:
-    """A source loaded without the knowledge-graph rows (nodes/edges and their
-    unique indexes, which must fit in memory). This is chosen up front when a
-    source is too large to build the graph from safely: any source past the row
-    cap, and graph-shaped files (triples, RDF) whose node/edge tables are the
-    whole file again. The ontology, profiling and questions only need the
-    tables, so the data is still fully usable."""
+    """Load a source WITHOUT building the knowledge-graph rows. The graph itself
+    scales to big data by spilling to disk (see store.py), so ordinary sources
+    always build the full graph however large they are. Only graph-shaped files
+    (triples, RDF) get this treatment past the cap: their node/edge tables are
+    the whole file duplicated, so the graph build is pure overhead there."""
     names = {t.name for t in schema.tables}
     if not names:
         return False
+    graph_shaped = bool(getattr(schema, "triples", None)) or (
+        any({"source", "predicate", "target"} <= {c.name for c in t.columns} for t in schema.tables)
+        and any({"id", "label"} <= {c.name for c in t.columns} for t in schema.tables))
     rows = sum(t.row_count or 0 for t in schema.tables)
-    return rows > _build_row_cap()
+    return graph_shaped and rows > _build_row_cap()
 
 
 # ------------------------------------------------------- open cache
