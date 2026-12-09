@@ -535,3 +535,66 @@ def test_the_prompt_teaches_the_ai_about_related_columns():
     text = json.dumps(gd._prompt("airline", 6))
     assert "after" in text and "depends_on" in text and "values_by" in text
     assert "person" in text.lower()                      # name is for people, not airports
+
+
+# ------------------------------------------------------------------ transient AI errors (504 etc.)
+class Transient(RuntimeError):
+    """A gateway timeout / 5xx, like the EYQ proxy returns on a slow request."""
+
+
+def test_a_504_is_retried_and_then_succeeds():
+    t = FakeTransport(gd.TransientAIError("HTTP 504: Gateway Time-out"),
+                      gd.TransientAIError("HTTP 502"), GOOD)
+    out = gd.design_with_ai("pharma", 4, client(t), progress=lambda *_: None)
+    assert len(t.calls) == 3 and gd.validate_blueprint(out) == []
+
+
+def test_complete_retries_transient_errors_with_backoff(monkeypatch):
+    monkeypatch.setattr(gd.time, "sleep", lambda *_: None)      # no real waiting in the test
+    t = FakeTransport(gd.TransientAIError("HTTP 504"), GOOD)
+    c = gd.AIClient("https://x.test", "K", "m", transport=t, timeout=1)
+    assert "choices" not in c.complete([{"role": "user", "content": "hi"}])  # returns the content string
+    assert len(t.calls) == 2
+
+
+def test_a_persistent_504_on_a_big_design_falls_back_to_a_smaller_ai_design(monkeypatch):
+    monkeypatch.setattr(gd.time, "sleep", lambda *_: None)
+    # 30-table request always times out; the smaller retry (<=12) succeeds
+    calls = {"n": 0}
+
+    def transport(url, headers, body, timeout):
+        calls["n"] += 1
+        text = json.dumps(body["messages"])
+        # the big ask (30) keeps timing out; a reduced ask returns a design
+        if "30 tables" in text or "28" in text or "32" in text:
+            raise gd.TransientAIError("HTTP 504: Gateway Time-out")
+        return {"choices": [{"message": {"content": GOOD}}]}
+    c = gd.AIClient("https://x.test", "K", "m", transport=transport, timeout=1)
+    out = gd.design_with_ai("pharma", 30, c, progress=lambda *_: None)
+    assert gd.validate_blueprint(out) == []            # got an AI design, not the generic built-in
+
+
+def test_the_http_transport_marks_504_as_transient():
+    import urllib.error, io
+    def boom(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 504, "Gateway Time-out", {}, io.BytesIO(b"gw"))
+    import urllib.request
+    orig = urllib.request.urlopen
+    try:
+        urllib.request.urlopen = boom
+        c = gd.AIClient("https://x.test", "K", "m")
+        import pytest as _pt
+        with _pt.raises(gd.TransientAIError):
+            c._http(c.url, {}, {"messages": []}, 1)
+    finally:
+        urllib.request.urlopen = orig
+
+
+def test_a_non_transient_4xx_is_not_retried(monkeypatch):
+    monkeypatch.setattr(gd.time, "sleep", lambda *_: None)
+    t = FakeTransport(RuntimeError("HTTP 401: Unauthorized"), GOOD)
+    c = gd.AIClient("https://x.test", "SECRET", "m", transport=t, timeout=1)
+    import pytest as _pt
+    with _pt.raises(RuntimeError) as e:
+        c.complete([{"role": "user", "content": "hi"}])
+    assert len(t.calls) == 1 and "SECRET" not in str(e.value)   # one try, key hidden

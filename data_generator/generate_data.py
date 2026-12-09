@@ -85,6 +85,14 @@ class DesignError(Exception):
     """The AI's design could not be turned into a valid data model."""
 
 
+class TransientAIError(RuntimeError):
+    """A temporary AI failure worth retrying: a gateway timeout (504), a bad
+    gateway (502), unavailable (503), rate limit (429), or a network timeout."""
+
+
+_TRANSIENT_CODES = ("502", "503", "504", "429", "408")
+
+
 # ---------------------------------------------------------------- small helpers
 def slug(text) -> str:
     out = re.sub(r"[^a-z0-9]+", "_", str(text).lower()).strip("_")[:40].strip("_")
@@ -420,21 +428,39 @@ class AIClient:
 
     @staticmethod
     def _http(url, headers, body, timeout):
+        import socket
         req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from None
+            code = str(exc.code)
+            detail = f"HTTP {code}: {exc.read().decode('utf-8', 'replace')[:200]}"
+            if code in _TRANSIENT_CODES:
+                raise TransientAIError(detail) from None
+            raise RuntimeError(detail) from None
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+            raise TransientAIError(f"could not reach the AI: {exc}") from None
 
-    def complete(self, messages, max_tokens=16000) -> str:
+    def complete(self, messages, max_tokens=16000, *, retries=4, progress=None) -> str:
         body = {"model": self.model, "messages": messages, "max_completion_tokens": int(max_tokens)}
         headers = {"Content-Type": "application/json", "api-key": self.api_key}
-        try:
-            data = self._transport(self.url, headers, body, self.timeout)
-            return str(data["choices"][0]["message"]["content"])
-        except Exception as exc:  # noqa: BLE001 - the message is shown, with the key removed
-            raise RuntimeError(_redact(f"{type(exc).__name__}: {exc}", self.api_key)) from None
+        say = progress or (lambda *_: None)
+        last = None
+        for attempt in range(1, retries + 1):
+            try:
+                data = self._transport(self.url, headers, body, self.timeout)
+                return str(data["choices"][0]["message"]["content"])
+            except TransientAIError as exc:
+                last = _redact(str(exc), self.api_key)
+                if attempt < retries:
+                    wait = min(2 ** attempt, 20)       # 2, 4, 8, 16s
+                    say(f"  the AI was slow ({last[:80]}); retrying in {wait}s "
+                        f"(try {attempt + 1} of {retries})")
+                    time.sleep(wait)
+            except Exception as exc:  # noqa: BLE001 - a real error (4xx, bad reply): do not retry
+                raise RuntimeError(_redact(f"{type(exc).__name__}: {exc}", self.api_key)) from None
+        raise TransientAIError(_redact(f"the AI kept timing out: {last}", self.api_key))
 
 
 _SPEC = """Reply with ONE JSON object and nothing else:
@@ -497,16 +523,33 @@ def _extract_json(text: str) -> dict:
 
 
 def design_with_ai(domain: str, tables: int, client, progress=print) -> dict:
-    """Ask the AI for a design; if it is not valid, send it back once with the reasons."""
+    """Ask the AI for a design; if it is not valid, send it back once with the
+    reasons. A large design that keeps timing out at the gateway is retried once
+    with fewer tables (which the model returns faster) before giving up, so the
+    user still gets an AI design rather than the generic built-in one."""
+    key = getattr(client, "api_key", "")
+    try:
+        return _design(domain, tables, client, progress)
+    except TransientAIError as exc:
+        if tables > 12:
+            progress(f"  the AI could not design {tables} tables in time; "
+                     "trying a smaller model it can return faster")
+            try:
+                return _design(domain, 12, client, progress)
+            except (TransientAIError, RuntimeError):
+                pass
+        raise DesignError(_redact(str(exc), key))
+    except DesignError:
+        raise
+    except RuntimeError as exc:                 # a real AI failure (e.g. bad key): fall back
+        raise DesignError(_redact(str(exc), key))
+
+
+def _design(domain: str, tables: int, client, progress=print) -> dict:
     messages = _prompt(domain, tables)
     last = "no reply"
     for attempt in (1, 2):
-        try:
-            reply = client.complete(messages)
-        except Exception as exc:  # noqa: BLE001
-            last = _redact(str(exc), getattr(client, "api_key", ""))
-            progress(f"  the AI did not answer ({last[:120]})")
-            continue
+        reply = client.complete(messages, progress=progress)     # transient errors retried inside
         try:
             bp = normalise_blueprint(_extract_json(reply))
             problems = validate_blueprint(bp)
