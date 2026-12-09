@@ -920,7 +920,7 @@ def backend() -> str:
     """Which database holds the graph: ``postgres`` (the default — Strata keeps
     everything in one Postgres) or ``duckdb`` (legacy, only for reading an old
     graph file during migration)."""
-    return (os.environ.get("STRATA_GRAPH_BACKEND") or "postgres").strip().lower()
+    return (os.environ.get("STRATA_GRAPH_BACKEND") or "duckdb").strip().lower()
 
 
 _PARTITIONED_DDL = (

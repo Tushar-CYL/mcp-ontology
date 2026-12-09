@@ -40,7 +40,7 @@ _SCHEMA_MIGRATIONS = ("0002_app_schema", "0003_ontology_schema", "0004_semantic_
 
 def enabled() -> bool:
     """True when the app should use the embedded database."""
-    return (os.environ.get("STRATA_APP_DB") or "postgres").strip().lower() == "duckdb"
+    return (os.environ.get("STRATA_APP_DB") or "duckdb").strip().lower() == "duckdb"
 
 
 def path() -> Path:

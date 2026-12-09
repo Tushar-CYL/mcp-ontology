@@ -499,40 +499,6 @@ def _layer_source(platform: Platform, source: str | None):
     return None
 
 
-def _move_duckdb_graph_once(graph_path) -> None:
-    """First start on Postgres: copy the old DuckDB graph file across.
-
-    Runs only when the backend is Postgres, the graph's schema is still empty
-    and the old file exists. The file is opened read-only and left untouched,
-    so this is safe to repeat and nothing is lost if it fails; the error is
-    logged and the app starts (empty) rather than not at all."""
-    try:
-        from knowledge_graph.store import backend
-        if backend() != "postgres" or not graph_path:
-            return
-        path = Path(graph_path)
-        if path.suffix.lower() != ".duckdb" or not path.exists() or path.stat().st_size == 0:
-            return
-        import psycopg
-
-        from knowledge_graph.pg_store import pg_url, schema_for
-        schema = schema_for(path)
-        with psycopg.connect(pg_url(), autocommit=True) as con:
-            has = con.execute(
-                "SELECT to_regclass(%s) IS NOT NULL", [f'"{schema}".sources']).fetchone()[0]
-            rows = con.execute(f'SELECT count(*) FROM "{schema}".sources').fetchone()[0] if has else 0
-        if rows:
-            return                                   # already moved
-        logger.warning("moving the DuckDB graph %s into Postgres schema %r (one time)", path, schema)
-        from scripts.migrate_duckdb_to_postgres import migrate
-        report = migrate(path, schema)
-        logger.warning("graph moved to Postgres: %d tables, %s", len(report["tables"]),
-                       "all rows match" if report["ok"] else "SOME ROW COUNTS DIFFER")
-    except Exception:                                  # noqa: BLE001 - never block startup
-        logger.exception("moving the DuckDB graph into Postgres failed; "
-                         "run: python -m scripts.migrate_duckdb_to_postgres")
-
-
 def _start_scheduler(platform, stop: "threading.Event"):
     """Re-check live ontologies on their schedules (STRATA_SCHEDULER=1; the
     server entry point turns it on). Returns the thread, or None when off."""
@@ -570,7 +536,6 @@ def create_app(graph_path: str | Path | None = None,
 
         def start_in_background() -> None:
             try:
-                _move_duckdb_graph_once(graph_path)
                 if warm:
                     platform.warm()
             except Exception:                     # noqa: BLE001 - logged
