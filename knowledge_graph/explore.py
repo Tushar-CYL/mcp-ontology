@@ -26,7 +26,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from knowledge_graph.build import qi, table_ref
+from knowledge_graph.build import SRC, _table_exists, qi, source_slug, table_ref
 from ontology import look, simple
 
 SAMPLE = 8                 # connected entities listed per connection
@@ -35,10 +35,13 @@ PATH_MAX_HOPS = 4
 FRONTIER_CAP = 2000        # entities expanded per hop, so a hub cannot explode a search
 HUB_SHARE = 0.2            # one parent holding this share of a link is a hub
 HUB_MIN_CHILDREN = 50
+# Above this many rows, link health uses a capped sample (full orphan/IN scans
+# on multi-GB sources otherwise hang the Knowledge graph page past 180s).
+LINK_SAMPLE_ROWS = 40_000
 
 
 MODEL_TTL_S = 300          # a live database's columns are re-read at least this often
-OVERVIEW_TTL_S = 60        # and its record counts
+OVERVIEW_TTL_S = 120       # and its record counts
 
 
 class GraphError(ValueError):
@@ -72,32 +75,62 @@ def _model(layer, ontology_id: str) -> dict:
             if "#" in member:
                 graphs.setdefault(source, {"things": set()})["things"].add(t["name"])
                 continue
+            schema = None
             try:
                 schema = layer._bundle(source).schema
             except Exception as exc:               # noqa: BLE001 - said, not hidden
-                problems.append(f"{t['name']}: the data source {source!r} could not be opened ({str(exc)[:160]})")
-                continue
-            spec = next((x for x in schema.tables if x.name == table), None)
-            if spec is None:
-                problems.append(f"{t['name']}: table {table!r} is no longer in {source!r}")
-                continue
-            ref = table_ref(graph, schema, table, source=source)
-            try:
-                cols = _columns(graph, ref)
-            except Exception as exc:               # noqa: BLE001 - said, not hidden
-                problems.append(f"{t['name']}: table {table!r} could not be read ({str(exc)[:160]})")
-                continue
-            fields = [f for f in t["fields"] if f["table"] == member]
-            pk = [c for c in (spec.primary_key or []) if c in cols]
-            ident = [f["column"] for f in fields if f["role"] == "identifier" and f["column"] in cols]
-            if pk:
-                key_cols = pk                      # declared, possibly several columns
-            elif "__row" in cols:
-                key_cols = ["__row"]
-            elif ident:
-                key_cols = ident[:1]
-            else:
-                key_cols = []
+                # Graph builds copy every table into DuckDB (`src_<slug>__<table>`).
+                # Prefer that copy when the origin file is gone so Knowledge graph
+                # and Semantic keep working after a source path moves or is deleted.
+                slug = source_slug(source)
+                keyed_name = f"keyed_{slug}__{table}"
+                dest_name = f"{SRC}_{slug}__{table}"
+                if _table_exists(graph, keyed_name):
+                    ref = qi(keyed_name)
+                elif _table_exists(graph, dest_name):
+                    ref = qi(dest_name)
+                else:
+                    problems.append(
+                        f"{t['name']}: the data source {source!r} could not be opened ({str(exc)[:160]})")
+                    continue
+                try:
+                    cols = _columns(graph, ref)
+                except Exception as read_exc:      # noqa: BLE001 - said, not hidden
+                    problems.append(
+                        f"{t['name']}: table {table!r} could not be read ({str(read_exc)[:160]})")
+                    continue
+                fields = [f for f in t["fields"] if f["table"] == member]
+                ident = [f["column"] for f in fields if f["role"] == "identifier" and f["column"] in cols]
+                if "__row" in cols:
+                    key_cols = ["__row"]
+                elif ident:
+                    key_cols = ident[:1]
+                else:
+                    key_cols = []
+                # Skip the schema-based branch below; jump to name/field assembly.
+                spec = None
+            if schema is not None:
+                spec = next((x for x in schema.tables if x.name == table), None)
+                if spec is None:
+                    problems.append(f"{t['name']}: table {table!r} is no longer in {source!r}")
+                    continue
+                ref = table_ref(graph, schema, table, source=source)
+                try:
+                    cols = _columns(graph, ref)
+                except Exception as exc:           # noqa: BLE001 - said, not hidden
+                    problems.append(f"{t['name']}: table {table!r} could not be read ({str(exc)[:160]})")
+                    continue
+                fields = [f for f in t["fields"] if f["table"] == member]
+                pk = [c for c in (spec.primary_key or []) if c in cols]
+                ident = [f["column"] for f in fields if f["role"] == "identifier" and f["column"] in cols]
+                if pk:
+                    key_cols = pk                  # declared, possibly several columns
+                elif "__row" in cols:
+                    key_cols = ["__row"]
+                elif ident:
+                    key_cols = ident[:1]
+                else:
+                    key_cols = []
             # The display name: a "name" field that is not personal data,
             # preferring a column literally called name / title.
             names = [f["column"] for f in fields
@@ -201,43 +234,83 @@ def _overview(layer, ontology_id: str) -> dict:
     for link in m["links"]:
         c, p = m["sets"][link["child"]], m["sets"][link["parent"]]
         cc, pc = qi(link["child_col"]), qi(link["parent_col"])
-        rows, with_value, matched = g.sql(f"""
-            SELECT count(*), count(ch.{cc}),
-                   count(*) FILTER (WHERE ch.{cc} IS NOT NULL AND CAST(ch.{cc} AS VARCHAR) IN
-                       (SELECT CAST({pc} AS VARCHAR) FROM {p['ref']}))
-            FROM {c['ref']} ch""")[0]
-        parents, used = g.sql(f"""
-            SELECT count(DISTINCT CAST({pc} AS VARCHAR)),
-                   count(DISTINCT CAST({pc} AS VARCHAR)) FILTER (WHERE CAST({pc} AS VARCHAR) IN
-                       (SELECT CAST({cc} AS VARCHAR) FROM {c['ref']}))
-            FROM {p['ref']}""")[0]
-        top = g.sql(f"""
-            SELECT CAST({cc} AS VARCHAR) v, count(*) n FROM {c['ref']}
-            WHERE {cc} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1""")
-        rows, with_value, matched = int(rows), int(with_value), int(matched)
-        orphans = with_value - matched
+        rows = int(c.get("records") or 0)
+        parents_n = int(p.get("records") or 0)
+        sampled = rows > LINK_SAMPLE_ROWS or parents_n > LINK_SAMPLE_ROWS
+        if sampled:
+            # Cap both sides so IN / DISTINCT never scans multi-GB tables end-to-end.
+            child_q = (
+                f"(SELECT {cc} AS k FROM {c['ref']} WHERE {cc} IS NOT NULL "
+                f"LIMIT {LINK_SAMPLE_ROWS})"
+            )
+            parent_q = (
+                f"(SELECT CAST({pc} AS VARCHAR) AS k FROM {p['ref']} "
+                f"WHERE {pc} IS NOT NULL LIMIT {LINK_SAMPLE_ROWS})"
+            )
+            sample_n, matched_s = g.sql(f"""
+                SELECT count(*),
+                       count(*) FILTER (WHERE CAST(k AS VARCHAR) IN (SELECT k FROM {parent_q}))
+                FROM {child_q}""")[0]
+            sample_n, matched_s = int(sample_n), int(matched_s)
+            rate = (matched_s / sample_n) if sample_n else 0.0
+            # Scale sample match rate to full child size (estimate).
+            with_value = rows  # approximate: treat as mostly non-null on large sets
+            matched = int(round(rate * with_value)) if rows else matched_s
+            orphans = max(0, with_value - matched)
+            parents, used = parents_n, int(round(rate * parents_n)) if parents_n else 0
+            top = g.sql(f"""
+                SELECT CAST({cc} AS VARCHAR) v, count(*) n FROM (
+                    SELECT {cc} FROM {c['ref']} WHERE {cc} IS NOT NULL LIMIT {LINK_SAMPLE_ROWS}
+                ) s GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1""")
+            missing = 0
+        else:
+            rows, with_value, matched = g.sql(f"""
+                SELECT count(*), count(ch.{cc}),
+                       count(*) FILTER (WHERE ch.{cc} IS NOT NULL AND CAST(ch.{cc} AS VARCHAR) IN
+                           (SELECT CAST({pc} AS VARCHAR) FROM {p['ref']}))
+                FROM {c['ref']} ch""")[0]
+            parents, used = g.sql(f"""
+                SELECT count(DISTINCT CAST({pc} AS VARCHAR)),
+                       count(DISTINCT CAST({pc} AS VARCHAR)) FILTER (WHERE CAST({pc} AS VARCHAR) IN
+                           (SELECT CAST({cc} AS VARCHAR) FROM {c['ref']}))
+                FROM {p['ref']}""")[0]
+            top = g.sql(f"""
+                SELECT CAST({cc} AS VARCHAR) v, count(*) n FROM {c['ref']}
+                WHERE {cc} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1""")
+            rows, with_value, matched = int(rows), int(with_value), int(matched)
+            orphans = with_value - matched
+            parents, used = int(parents), int(used)
+            missing = rows - with_value
         conn = {"key": link["key"], "label": link["label"], "from_thing": link["from_thing"],
                 "to_thing": link["to_thing"], "connections": matched, "orphans": orphans,
-                "missing": rows - with_value, "parents": int(parents),
-                "parents_used": int(used), "declared": link["declared"]}
+                "missing": missing, "parents": int(parents),
+                "parents_used": int(used), "declared": link["declared"],
+                "sampled": sampled}
         if top:
-            conn["busiest"] = {"key": top[0][0], "count": int(top[0][1])}
+            busiest_n = int(top[0][1])
+            if sampled and rows > LINK_SAMPLE_ROWS and sample_n:
+                busiest_n = int(round(busiest_n * (rows / sample_n)))
+            conn["busiest"] = {"key": top[0][0], "count": busiest_n}
         connections.append(conn)
         linked_things.update({link["from_thing"], link["to_thing"]})
-        if orphans:
+        if orphans and not sampled:
             health.append({"severity": "warning", "kind": "broken_link", "link": link["key"],
                            "text": f"{orphans:,} {link['from_thing']} records point to a "
                                    f"{link['to_thing']} that does not exist"})
-        if top and matched and int(top[0][1]) >= HUB_MIN_CHILDREN \
-                and int(top[0][1]) / max(1, with_value) >= HUB_SHARE:
-            share = int(top[0][1]) / max(1, with_value)
+        elif orphans and sampled and with_value and orphans / max(1, with_value) >= 0.05:
+            health.append({"severity": "warning", "kind": "broken_link", "link": link["key"],
+                           "text": f"About {orphans:,} {link['from_thing']} records may point to a "
+                                   f"missing {link['to_thing']} (estimated on a sample)"})
+        if top and matched and int(conn.get("busiest", {}).get("count") or 0) >= HUB_MIN_CHILDREN \
+                and int(conn["busiest"]["count"]) / max(1, with_value) >= HUB_SHARE:
+            share = int(conn["busiest"]["count"]) / max(1, with_value)
             health.append({"severity": "warning", "kind": "hub", "link": link["key"],
                            "entity": {"set": link["parent"], "key": top[0][0]},
                            "text": f"One {link['to_thing']} ({top[0][0]}) holds {share:.0%} of all "
                                    f"{link['from_thing']} records: check it is not a placeholder "
                                    f"such as 'unknown'"})
         unused = int(parents) - int(used)
-        if parents and unused / int(parents) >= 0.5:
+        if parents and unused / int(parents) >= 0.5 and not sampled:
             health.append({"severity": "info", "kind": "unused", "link": link["key"],
                            "text": f"{unused:,} of {int(parents):,} {link['to_thing']} records have "
                                    f"no {link['from_thing']}"})
@@ -249,15 +322,33 @@ def _overview(layer, ontology_id: str) -> dict:
     for source, q in m["graphs"].items():
         ents = int(g.sql(f"SELECT count(*) FROM ({q['entities']})")[0][0])
         trip = int(g.sql(f"SELECT count(*) FROM ({q['triples']})")[0][0])
-        loose = int(g.sql(f"""
-            SELECT count(*) FROM ({q['entities']}) e WHERE e.id NOT IN (SELECT h FROM ({q['triples']}))
-              AND e.id NOT IN (SELECT t FROM ({q['triples']}))""")[0][0])
-        hubs = [{"key": k, "label": lbl, "degree": int(d)} for k, lbl, d in g.sql(f"""
-            WITH deg AS (SELECT x AS id, count(*) d FROM (SELECT h AS x FROM ({q['triples']})
-                         UNION ALL SELECT t FROM ({q['triples']})) GROUP BY 1)
-            SELECT deg.id, any_value(e.label), any_value(deg.d)
-            FROM deg LEFT JOIN ({q['entities']}) e ON e.id = deg.id
-            GROUP BY deg.id ORDER BY 3 DESC, 1 LIMIT 5""")]
+        # Cap orphan / hub scans — full NOT IN over large triple stores hangs.
+        if ents > LINK_SAMPLE_ROWS or trip > LINK_SAMPLE_ROWS:
+            loose = int(g.sql(f"""
+                SELECT count(*) FROM (
+                    SELECT id FROM ({q['entities']}) LIMIT {LINK_SAMPLE_ROWS}) e
+                WHERE e.id NOT IN (SELECT h FROM ({q['triples']}) LIMIT {LINK_SAMPLE_ROWS})
+                  AND e.id NOT IN (SELECT t FROM ({q['triples']}) LIMIT {LINK_SAMPLE_ROWS})
+            """)[0][0])
+            if ents and loose:
+                loose = int(round(loose * (ents / min(ents, LINK_SAMPLE_ROWS))))
+            hubs = [{"key": k, "label": lbl, "degree": int(d)} for k, lbl, d in g.sql(f"""
+                WITH deg AS (SELECT x AS id, count(*) d FROM (
+                    SELECT h AS x FROM ({q['triples']}) LIMIT {LINK_SAMPLE_ROWS}
+                    UNION ALL SELECT t FROM ({q['triples']}) LIMIT {LINK_SAMPLE_ROWS}) GROUP BY 1)
+                SELECT deg.id, any_value(e.label), any_value(deg.d)
+                FROM deg LEFT JOIN ({q['entities']}) e ON e.id = deg.id
+                GROUP BY deg.id ORDER BY 3 DESC, 1 LIMIT 5""")]
+        else:
+            loose = int(g.sql(f"""
+                SELECT count(*) FROM ({q['entities']}) e WHERE e.id NOT IN (SELECT h FROM ({q['triples']}))
+                  AND e.id NOT IN (SELECT t FROM ({q['triples']}))""")[0][0])
+            hubs = [{"key": k, "label": lbl, "degree": int(d)} for k, lbl, d in g.sql(f"""
+                WITH deg AS (SELECT x AS id, count(*) d FROM (SELECT h AS x FROM ({q['triples']})
+                             UNION ALL SELECT t FROM ({q['triples']})) GROUP BY 1)
+                SELECT deg.id, any_value(e.label), any_value(deg.d)
+                FROM deg LEFT JOIN ({q['entities']}) e ON e.id = deg.id
+                GROUP BY deg.id ORDER BY 3 DESC, 1 LIMIT 5""")]
         graphs.append({"source": source, "entities": ents, "connections": trip,
                        "unconnected": loose, "busiest": hubs})
         if loose:
@@ -299,6 +390,7 @@ def _share(good: int, total: int) -> float:
 
 # ----------------------------------------------------------------- search
 SEARCH_COLUMNS = 6         # text columns searched per table, besides the id and name
+SEARCH_COLUMNS_HUGE = 2    # industry-scale: fewer ILIKE columns per table
 
 
 def _pattern(q: str) -> str:
@@ -330,10 +422,20 @@ def search(layer, ontology_id: str, q: str, thing: str | None = None,
         k, lbl = _k(s), _lbl(s)
         # Any text column except personal data: roles are not needed to find
         # "sao paulo" in a city or "GB" in a two-value country column.
+        # Cap ILIKE fan-out on huge tables (full-text OR scans).
+        from ontology import scale as _scale
+        n_rows = s.get("records")
+        if n_rows is None:
+            try:
+                n_rows = int(g.sql(f"SELECT count(*) FROM {s['ref']}")[0][0])
+                s["records"] = n_rows
+            except Exception:                      # noqa: BLE001
+                n_rows = _scale.LIVE_SCAN_ROWS + 1
+        col_cap = SEARCH_COLUMNS_HUGE if _scale.is_huge(n_rows) else SEARCH_COLUMNS
         extra = [f for f in s["fields"]
                  if not f.get("personal") and f["column"] != s["label"]
                  and f["column"] not in s["key_cols"]
-                 and "VARCHAR" in str(f.get("type") or "VARCHAR").upper()][:SEARCH_COLUMNS]
+                 and "VARCHAR" in str(f.get("type") or "VARCHAR").upper()][:col_cap]
         where = [f"{k} = {exact}", f"{lbl} ILIKE {pattern} ESCAPE '\\'"] + [
             f"CAST({qi(f['column'])} AS VARCHAR) ILIKE {pattern} ESCAPE '\\'" for f in extra]
         matched = "CASE " + " ".join(
@@ -1105,7 +1207,13 @@ def globe(layer, ontology_id: str, budget: int = GLOBE_BUDGET,
             degree[end] = degree.get(end, 0) + 1
     for n in nodes.values():
         n["degree"] = degree.get(n["id"], 0)
-    totals = {t["thing"]: t["entities"] for t in overview(layer, ontology_id)["things"]}
+    # Prefer set record counts already on the model — avoid a cold overview
+    # rebuild (full link-health) just to label the globe legend.
+    from ontology import scale as _scale
+    rows_of = _scale.row_counts(g, m["sets"])
+    totals: dict = {}
+    for s in m["sets"].values():
+        totals[s["thing"]] = totals.get(s["thing"], 0) + int(rows_of.get(s["member"], 0))
     shown: dict = {}
     for n in nodes.values():
         shown[n["thing"]] = shown.get(n["thing"], 0) + 1

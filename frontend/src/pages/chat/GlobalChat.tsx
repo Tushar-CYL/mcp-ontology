@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
-  CheckCircle2, ChevronDown, Copy, Download, MessageSquare, MessageSquarePlus, Plus, SearchX, Send,
+  ArrowUp, CheckCircle2, ChevronDown, Copy, Download, Plus,
   ShieldCheck, Trash2, TriangleAlert, Waypoints,
 } from 'lucide-react'
 import { API_BASE, api, describeError } from '../../api/client'
 import type { OntoAsk } from '../../api/types'
 import { Button } from '../../components/Button'
-import { EmptyState } from '../../components/EmptyState'
+import { DatasetSelect } from '../../components/DatasetSelect'
 import { ErrorState } from '../../components/ErrorState'
 import { LoadingState } from '../../components/LoadingState'
-import { PageHeader } from '../../components/PageHeader'
 import { useAsync } from '../../hooks/useAsync'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { readSession } from '../../session'
@@ -236,15 +235,18 @@ export function GlobalChat() {
   }, [oid, ontologies, navigate])
 
   if (list.initialLoading && !list.data) return <div className="page page--fill"><LoadingState label="Loading" /></div>
-  if (list.error) return <div className="page"><ErrorState error={list.error} onRetry={list.reload} /></div>
+  if (list.error) return <div className="page page--fill"><ErrorState error={list.error} onRetry={list.reload} /></div>
   if (!ontologies.length) {
     return (
-      <div className="page">
-        <PageHeader eyebrow="Chat" title="Chat" />
-        <EmptyState icon={MessageSquare} title="Connect your data first"
-          description="Global Chat answers across ontology, knowledge graph, semantic, and context. Connect data on Ontology first."
-          action={<Button variant="primary" icon={<Plus size={15} />}
-            onClick={() => navigate('/tools/ontology/new')}>Connect data</Button>} />
+      <div className="page page--fill chat-page onto-chat">
+        <div className="onto-chat__main">
+          <div className="onto-chat__empty">
+            <h3>Talk with agents</h3>
+            <p>Connect data on Ontology first, then come back here.</p>
+            <Button variant="primary" icon={<Plus size={15} />}
+              onClick={() => navigate('/tools/ontology/new')}>Connect data</Button>
+          </div>
+        </div>
       </div>
     )
   }
@@ -252,11 +254,14 @@ export function GlobalChat() {
   const current = ontologies.find((o) => o.id === oid)
   if (!current) {
     return (
-      <div className="page">
-        <PageHeader eyebrow="Chat" title="Chat" />
-        <EmptyState icon={SearchX} title="This data is no longer here"
-          description={<>There is nothing called <code>{oid}</code>.</>}
-          action={<Button variant="primary" onClick={() => navigate('/chat', { replace: true })}>Open the latest</Button>} />
+      <div className="page page--fill chat-page onto-chat">
+        <div className="onto-chat__main">
+          <div className="onto-chat__empty">
+            <h3>This data is no longer here</h3>
+            <p>Nothing called <code>{oid}</code>.</p>
+            <Button variant="primary" onClick={() => navigate('/chat', { replace: true })}>Open the latest</Button>
+          </div>
+        </div>
       </div>
     )
   }
@@ -277,20 +282,10 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
   const [busy, setBusy] = useState(false)
   const [statusLine, setStatusLine] = useState('Checking ontology, graph, metrics, and context…')
   const [store, setStore] = useState<Store>(() => loadStore(oid))
-  const [starters, setStarters] = useState<string[]>([])
   const end = useRef<HTMLDivElement>(null)
   const skipScroll = useRef(true)
   const active = store.conversations.find((c) => c.id === store.activeId) ?? null
   const msgs = active?.messages ?? []
-
-  useEffect(() => {
-    let live = true
-    fetch(`${API_BASE}/chat/${encodeURIComponent(oid || 'cpg')}/starters`)
-      .then((r) => (r.ok ? r.json() : { starters: [] }))
-      .then((d) => { if (live) setStarters(d.starters || []) })
-      .catch(() => { if (live) setStarters([]) })
-    return () => { live = false }
-  }, [oid])
 
   useEffect(() => {
     setStore(loadStore(oid))
@@ -401,55 +396,44 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
   }
 
   const chats = [...store.conversations].sort((a, b) => b.updatedAt - a.updatedAt)
-  const who = readSession()?.email || 'this browser'
 
   return (
-    <div className="page page--fill chat-page">
-      <div className="onto-chat onto-chat--split chat-page__shell">
-        <aside className="onto-chat__side" aria-label="Chats">
-          {choices.length > 1 ? (
-            <select className="input onto-chat__data" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
-              {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-            </select>
-          ) : <p className="onto-chat__side-label">{name}</p>}
-          <button type="button" className="onto-chat__new" onClick={newChat}>
-            <Plus size={14} aria-hidden="true" /> New chat
-          </button>
-          <ReportBuilder oid={oid} />
-          <p className="onto-chat__side-label">Saved for {who}</p>
+    <div className="page page--fill chat-page onto-chat onto-chat--split">
+        <aside className="onto-chat__side" aria-label="Threads">
+          <div className="onto-chat__side-head">
+            <h2>Threads</h2>
+            <button type="button" className="onto-chat__new" onClick={newChat}>
+              <Plus size={14} aria-hidden="true" /> New thread
+            </button>
+          </div>
+          <DatasetSelect id="chat-dataset" oid={oid} name={name} choices={choices} onSwitch={onSwitch} />
           <ul className="onto-chat__convos">
-            {chats.map((c) => (
-              <li key={c.id}>
-                <button type="button" className={cx('onto-chat__convo', c.id === store.activeId && 'is-on')}
-                  onClick={() => openChat(c.id)} title={c.title}>
-                  <span>{c.title}</span>
-                  <em>{clock(c.updatedAt)}</em>
-                </button>
-                <button type="button" className="onto-chat__convo-del" aria-label={`Delete ${c.title}`}
-                  onClick={() => removeChat(c.id)}><Trash2 size={12} /></button>
-              </li>
-            ))}
-            {!chats.length ? <li className="onto-chat__side-empty">No chats yet</li> : null}
+            {chats.map((c) => {
+              const snippet = c.messages.find((m) => m.role === 'assistant')?.content
+                || c.messages.find((m) => m.role === 'user')?.content
+                || ''
+              return (
+                <li key={c.id}>
+                  <button type="button" className={cx('onto-chat__convo', c.id === store.activeId && 'is-on')}
+                    onClick={() => openChat(c.id)} title={c.title}>
+                    <span>{c.title}</span>
+                    {snippet ? <em>{snippet.length > 72 ? `${snippet.slice(0, 72)}…` : snippet}</em> : null}
+                  </button>
+                  <button type="button" className="onto-chat__convo-del" aria-label={`Delete ${c.title}`}
+                    onClick={() => removeChat(c.id)}><Trash2 size={12} /></button>
+                </li>
+              )
+            })}
+            {!chats.length ? <li className="onto-chat__side-empty">No threads yet</li> : null}
           </ul>
+          <ReportBuilder oid={oid} />
         </aside>
 
         <div className="onto-chat__main">
           <div className="onto-chat__thread" aria-live="polite">
             {!msgs.length && !busy ? (
               <div className="onto-chat__empty">
-                <MessageSquarePlus size={28} aria-hidden="true" />
-                <h3>Global chat for {name}</h3>
-                <p>
-                  Ask any question. Answers are structured from ontology, knowledge graph,
-                  certified metrics, and context — with SQL or tables only when useful.
-                </p>
-                {starters.length ? (
-                  <div className="onto-chat__starters">
-                    {starters.map((text) => (
-                      <button key={text} type="button" disabled={busy} onClick={() => void send(text)}>{text}</button>
-                    ))}
-                  </div>
-                ) : null}
+                <h3>Talk with agents</h3>
               </div>
             ) : null}
             {msgs.map((m) => <Bubble key={m.id} msg={m} />)}
@@ -461,20 +445,22 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
             ) : null}
             <div ref={end} />
           </div>
-          <form className="onto-chat__composer" onSubmit={(e) => { e.preventDefault(); void send(draft) }}>
-            <input
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="Ask across ontology, graph, semantic, or context…"
-              aria-label="Ask a question"
-              disabled={busy}
-            />
-            <button type="submit" aria-label="Send" disabled={busy || !draft.trim()}>
-              <Send size={16} aria-hidden="true" />
-            </button>
-          </form>
+          <div className="onto-chat__dock">
+            <form className="onto-chat__composer" onSubmit={(e) => { e.preventDefault(); void send(draft) }}>
+              <input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="Talk with agents"
+                aria-label="Ask a question"
+                disabled={busy}
+              />
+              <button type="submit" aria-label="Send" disabled={busy || !draft.trim()}>
+                <ArrowUp size={18} strokeWidth={2.25} aria-hidden="true" />
+              </button>
+            </form>
+            <p className="onto-chat__footnote">Agents may make mistakes — check answers against your certified data.</p>
+          </div>
         </div>
-      </div>
     </div>
   )
 }
@@ -538,7 +524,6 @@ function Bubble({ msg }: { msg: Msg }) {
     return (
       <div className="onto-chat__bubble is-user">
         <p className="onto-chat__prose">{msg.content}</p>
-        <time>{clock(msg.stamp)}</time>
       </div>
     )
   }
@@ -697,7 +682,6 @@ function Bubble({ msg }: { msg: Msg }) {
         </div>
       ) : null}
 
-      <time>{clock(msg.stamp)}</time>
     </div>
   )
 }

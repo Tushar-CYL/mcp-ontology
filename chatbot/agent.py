@@ -34,7 +34,7 @@ Rules:
 2. headline = short title that answers the question (not a term label).
 3. explanation = 2–4 plain sentences that give the answer first.
 4. sections = 3–5 question-specific parts. Prefer titles like:
-   "Direct answer", "Definition & scope", "How it connects", "Numbers & evidence", "What to do next".
+   "Answer", "Definition & scope", "How it connects", "Numbers & evidence", "What to do next".
    Put the real meaning, fields, links, and counts INSIDE those sections — never a section named
    "Business terms involved" or a list of raw term catalogue notes.
 5. Use every useful layer that is present. Silently skip missing layers.

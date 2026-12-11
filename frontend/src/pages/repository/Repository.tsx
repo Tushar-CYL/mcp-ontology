@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Check, ChevronDown, Copy, Download, Library, TriangleAlert } from 'lucide-react'
+import { Check, ChevronDown, Copy, Database, Download, Library, TriangleAlert } from 'lucide-react'
 import { api } from '../../api/client'
 import type { RepositoryDetail, RepositoryItem } from '../../api/types'
 import { Badge } from '../../components/Badge'
@@ -9,11 +9,11 @@ import { DownloadLink } from '../../components/DownloadLink'
 import { EmptyState } from '../../components/EmptyState'
 import { ErrorState } from '../../components/ErrorState'
 import { LoadingState } from '../../components/LoadingState'
-import { PageHeader } from '../../components/PageHeader'
 import { useAsync } from '../../hooks/useAsync'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { formatCount, timeAgo } from '../../utils/onto'
 import { KeepFresh } from './KeepFresh'
+import { OpenNeo4j } from './OpenNeo4j'
 
 /**
  * The repository: every ontology that is live. Each has a unique id
@@ -32,9 +32,6 @@ export function Repository() {
 
   return (
     <div className="page repo">
-      <PageHeader eyebrow="Repository" title="Live ontologies"
-        description="Certified and published. Agents refer to each one by its id, and always read the version it points to." />
-
       {inbox.to_review.length || inbox.returned.length ? (
         <section className="repo__inbox" aria-label="Waiting for you">
           {inbox.to_review.length ? (
@@ -85,6 +82,7 @@ export function Repository() {
 function Row({ item }: { item: RepositoryItem }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [neoOpen, setNeoOpen] = useState(false)
   const copy = async () => {
     try { await navigator.clipboard.writeText(item.ref); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { /* no clipboard */ }
   }
@@ -92,7 +90,7 @@ function Row({ item }: { item: RepositoryItem }) {
   const delta = h.sources.reduce((n, s) => n + (s.rows_delta ?? 0), 0)
   return (
     <article className="repo__item">
-      <div className="repo__main">
+      <div className="repo__top">
         <button type="button" className="repo__id" onClick={copy} title="Copy the id agents use">
           {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           {item.ref}
@@ -101,6 +99,25 @@ function Row({ item }: { item: RepositoryItem }) {
           <strong>{item.name}</strong>
           <span>{item.domain || 'No domain set'} · built from {item.sources.join(', ') || 'no source'}</span>
         </div>
+        <div className="repo__actions">
+          <Link className="btn btn--secondary btn--sm" to={`/tools/ontology/${encodeURIComponent(item.id)}`}>Open</Link>
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            onClick={() => setNeoOpen(true)}
+          >
+            <Database size={13} aria-hidden="true" /> Open in Neo4j
+          </button>
+          <DownloadLink className="btn btn--secondary btn--sm" fallback={`${item.id}-v${item.version}.zip`}
+            href={api.repositoryBundleUrl(item.id, item.version, false)}>
+            <Download size={13} aria-hidden="true" /> Bundle
+          </DownloadLink>
+          <button type="button" className="repo__more" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+            Versions <ChevronDown size={14} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <div className="repo__meta">
         <div className="repo__cell">
           <span className="repo__label">Certified</span>
           <span>{item.certified_by ? item.certified_by : 'Before certification existed'}</span>
@@ -125,18 +142,16 @@ function Row({ item }: { item: RepositoryItem }) {
           {h.state === 'unknown' ? <Badge tone="slate" title={h.label}>Not tracked</Badge> : null}
           {item.pending_changes ? <Badge tone="indigo">{item.pending_changes} change(s) in draft</Badge> : null}
         </div>
-        <div className="repo__actions">
-          <Link className="btn btn--secondary btn--sm" to={`/tools/ontology/${encodeURIComponent(item.id)}`}>Open</Link>
-          <DownloadLink className="btn btn--secondary btn--sm" fallback={`${item.id}-v${item.version}.zip`}
-            href={api.repositoryBundleUrl(item.id, item.version, false)}>
-            <Download size={13} aria-hidden="true" /> Bundle
-          </DownloadLink>
-          <button type="button" className="repo__more" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-            Versions <ChevronDown size={14} aria-hidden="true" />
-          </button>
-        </div>
       </div>
       {open ? <><Versions oid={item.id} />{item.mine ? <KeepFresh oid={item.id} /> : null}</> : null}
+      {neoOpen ? (
+        <OpenNeo4j
+          ontologyId={item.id}
+          ontologyName={item.name}
+          version={item.version}
+          onClose={() => setNeoOpen(false)}
+        />
+      ) : null}
     </article>
   )
 }

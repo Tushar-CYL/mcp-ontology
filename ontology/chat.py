@@ -356,8 +356,6 @@ def _wants_terms_overview(question: str) -> bool:
 def _answer_terms_overview(layer, ontology_id: str, question: str) -> dict:
     """Detailed brief of published terms using ontology + graph + semantic + context signals."""
     from ontology import simple
-    from knowledge_graph import explore as kg
-    from semantic import model as sem
 
     view = simple.view(layer.graph, ontology_id)
     things = list(view.get("things") or [])
@@ -368,21 +366,19 @@ def _answer_terms_overview(layer, ontology_id: str, question: str) -> dict:
             if side:
                 link_n[side] = link_n.get(side, 0) + 1
 
+    # Catalogue only — never cold-scan kg/sem overview (100M+ row hang).
     kg_bits = []
     try:
-        kg_over = kg.overview(layer, ontology_id)
-        conns = kg_over.get("connections") or []
-        kg_bits.append(f"{len(conns)} graph connection(s)")
-        proved = sum(1 for c in conns if (c.get("status") or "") in ("proved", "ok", "ready"))
-        if proved:
-            kg_bits.append(f"{proved} proved")
+        kg_bits.append(f"{len(links)} declared link(s)")
     except Exception:  # noqa: BLE001
-        kg_over = {}
+        pass
 
     metrics = []
     try:
-        sem_over = sem.overview(layer, ontology_id)
-        metrics = [m for m in (sem_over.get("metrics") or []) if m.get("status") == "certified"]
+        from semantic import definitions as defs
+        from semantic.model import source_of
+        metrics = [d for d in defs.list_definitions(layer.graph, source_of(ontology_id))
+                   if d.get("status") == "approved"]
     except Exception:  # noqa: BLE001
         metrics = []
 
@@ -427,7 +423,7 @@ def _answer_terms_overview(layer, ontology_id: str, question: str) -> dict:
 
     sections = [
         {
-            "title": "Direct answer",
+            "title": "Answer",
             "summary": headline,
             "bullets": lines[:10] or ["No concepts published yet."],
         },
@@ -605,7 +601,7 @@ def _answer_term_brief(layer, ontology_id: str, question: str) -> dict:
 
     sections = [
         {
-            "title": "Direct answer",
+            "title": "Answer",
             "summary": meaning,
             "bullets": [
                 f"{name} is published in “{view.get('name') or ontology_id}”.",
@@ -718,10 +714,19 @@ def _answer_term_brief(layer, ontology_id: str, question: str) -> dict:
 
 def _answer_metric_list(layer, ontology_id: str) -> dict:
     """Catalogue of certified (and proposed) semantic metrics."""
-    from semantic import model as sem
+    from semantic import definitions as defs
+    from semantic.model import SHOWN, source_of
 
-    overview = sem.overview(layer, ontology_id)
-    cards = overview.get("metrics") or []
+    # Titles/status only — skip live value/trend scans (sem.overview on huge data).
+    cards = []
+    for d in defs.list_definitions(layer.graph, source_of(ontology_id)):
+        if d.get("status") == "deprecated":
+            continue
+        cards.append({
+            "name": d["name"], "title": d["title"],
+            "status": SHOWN.get(d["status"], d["status"]),
+            "value": None, "owner": d.get("owner") or None,
+        })
     certified = [c for c in cards if c.get("status") == "certified"]
     proposed = [c for c in cards if c.get("status") == "proposed"]
 

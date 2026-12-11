@@ -48,19 +48,15 @@ export function AgentsHome() {
   if (!oid) return <div className="page"><LoadingState label="Opening" /></div>
   const current = ontologies.find((o) => o.id === oid)
   return (
-    <Workspace key={oid} oid={oid} name={current?.name ?? oid}
-      choices={ontologies.map((o) => ({ id: o.id, name: o.name }))}
-      onSwitch={(id) => navigate(`/agents/${encodeURIComponent(id)}`)} />
+    <Workspace key={oid} oid={oid} name={current?.name ?? oid} />
   )
 }
 
 type Mode = { open: string } | { form: 'new' } | { form: 'edit'; id: string } | null
 
-function Workspace({ oid, name, choices, onSwitch }: {
+function Workspace({ oid, name }: {
   oid: string
   name: string
-  choices: Array<{ id: string; name: string }>
-  onSwitch: (id: string) => void
 }) {
   const toast = useToast()
   const [tick, setTick] = useState(0)
@@ -105,18 +101,12 @@ function Workspace({ oid, name, choices, onSwitch }: {
 
   return (
     <div className="page">
-      <PageHeader eyebrow="Agents" title={name}
-        description="Ready-made agents for this data: ask them here, or connect them to Claude, Cursor or your own code. Want one that works differently? Copy one, or create your own."
-        actions={
-          <div className="page-header__actions">
-            {choices.length > 1 ? (
-              <select className="input" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
-                {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-              </select>
-            ) : null}
-            <Button variant="primary" icon={<Plus size={15} />} onClick={() => setMode({ form: 'new' })}>Create agent</Button>
-          </div>
-        } />
+      <div className="tool-toolbar">
+        <Button variant="primary" icon={<Plus size={15} />} onClick={() => setMode({ form: 'new' })}>Create agent</Button>
+      </div>
+      <p className="tool-toolbar__hint">
+        Ready-made agents for this data: ask them here, or connect them to Claude, Cursor or your own code.
+      </p>
 
       <div className={cx('ag-layout', (opened || (mode && 'form' in mode)) && 'has-side')}>
         <div className="ag-main">

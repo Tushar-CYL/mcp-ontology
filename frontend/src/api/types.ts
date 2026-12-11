@@ -46,6 +46,14 @@ export interface CreateSourceRequest {
 /** `POST /api/sources` returns the same summary shape as a listed source. */
 export type CreateSourceResponse = SourceSummary
 
+/** `POST /api/sources/upload` — file saved under data/uploads for onto/build. */
+export interface SourceUploadResponse {
+  path: string
+  name: string
+  suffix: string
+  bytes: number
+}
+
 // ---------------------------------------------------------------- ontology
 export interface OntologyClass {
   name: string
@@ -1703,19 +1711,29 @@ export interface SemCard {
   words: string | null
   /** A people-written meaning specific to this company (differs from the usual one), if any. */
   company_meaning?: string | null
+  /** False when overview skipped a full-table scan on a huge source. */
+  live?: boolean
 }
 
 export interface SemDecision {
   word: string
   question: string
-  candidates: Array<{ name: string; title: string; value: number | null; words: string | null; thing: string | null }>
+  sampled?: boolean
+  candidates: Array<{
+    name: string
+    title: string
+    value: number | null
+    words: string | null
+    thing: string | null
+    sampled?: boolean
+  }>
 }
 
 export interface SemOverview {
   ontology: { id: string; name: string }
   decisions: SemDecision[]
   metrics: SemCard[]
-  summary: { certified: number; proposed: number; drift: number }
+  summary: { certified: number; proposed: number; drift: number; live_values?: number }
 }
 
 export interface SemDetail extends SemCard {
@@ -2009,6 +2027,7 @@ export interface KgValidateIssue {
   kind: string
   detail?: string
   message?: string
+  text?: string
   edge?: string
 }
 
@@ -2235,6 +2254,50 @@ export interface RepositoryResponse {
   ontologies: RepositoryItem[]
   count: number
   inbox: RepositoryInbox
+}
+
+export interface Neo4jLastPush {
+  ontology_id: string
+  ref: string
+  at: string
+  nodes: number
+  relationships: number
+  truncated: boolean
+}
+
+export interface Neo4jStatus {
+  connected: boolean
+  env_configured?: boolean
+  browser_url?: string
+  uri?: string
+  username?: string
+  database?: string | null
+  updated_at?: string
+  last_push?: Neo4jLastPush | null
+}
+
+export interface Neo4jOpenResult {
+  ok: boolean
+  mode: 'needs_connection' | 'pushed' | 'browser'
+  needs_connection?: boolean
+  ontology_id: string
+  ref: string
+  browser_url: string
+  /** Neo4j Bloom scene (Desktop / Enterprise / Aura) when available. */
+  bloom_url?: string | null
+  /** Download Strata Bloom perspective (.bloom-perspective) for Import in Aura/Desktop. */
+  bloom_perspective_url?: string | null
+  bloom_search?: string
+  bolt_uri?: string
+  download_url?: string
+  filename?: string
+  pushed: boolean
+  nodes: number
+  relationships: number
+  truncated: boolean
+  hint: string
+  explore?: string
+  push_error?: string
 }
 
 export interface RepositoryDetail extends Partial<RepositoryItem> {

@@ -43,7 +43,8 @@ pytz>=2024.1               # MIT    - DuckDB needs it to hand time-zone timestam
 # source is used. Add them only if you need that source.
 # pyodbc>=5,<6                    # MIT    - odbc:// URLs, SQL Server, Access files
 # pymongo>=4,<5                   # Apache - mongodb:// URLs
-# neo4j>=5,<6                     # Apache - neo4j:// and bolt:// URLs
+# neo4j>=5,<6                     # Apache - neo4j:// / bolt:// sources AND
+#                                 #          Repository "Open in Neo4j" live push
 # oracledb>=2,<4                  # Apache - oracle:// URLs
 # deltalake>=0.20,<2              # Apache - only to WRITE Delta tables; reading
 #                                 #          needs nothing (DuckDB's delta extension)

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { BadgeCheck, ChevronDown, CircleHelp, Plus, Scale, SearchX, Sparkles, TriangleAlert, X } from 'lucide-react'
+import { BadgeCheck, ChevronDown, CircleHelp, MessageSquare, Plus, Scale, SearchX, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { api, describeError } from '../../api/client'
 import type { SemCard, SemDecision, SemOverview } from '../../api/types'
 import { AskAboutButton, LayerAskAssistant } from '../../components/LayerAskAssistant'
@@ -80,29 +80,32 @@ export function SemanticTool() {
     )
   }
   return (
-    <Workspace key={oid} oid={oid} name={current.name}
-      choices={ontologies.map((o) => ({ id: o.id, name: o.name }))}
-      onSwitch={(id) => navigate(`/tools/semantic/${encodeURIComponent(id)}`)} />
+    <Workspace key={oid} oid={oid} name={current.name} />
   )
 }
 
 const fmt = (v: number | null, unit?: string | null) => (v === null || v === undefined ? '–' : `${compact(v)}${unit ? ` ${unit}` : ''}`)
 
-function Workspace({ oid, name, choices, onSwitch }: {
+function Workspace({ oid, name }: {
   oid: string
   name: string
-  choices: Array<{ id: string; name: string }>
-  onSwitch: (id: string) => void
 }) {
   const [tick, setTick] = useState(0)
   const state = useAsync((signal) => api.semOverview(oid, signal), [oid, tick])
   const [open, setOpen] = useState<string | null>(null)
   const [seedAsk, setSeedAsk] = useState<string | null>(null)
+  const [askOpen, setAskOpen] = useState(false)
   const reload = () => setTick((t) => t + 1)
-  const openAsk = (q: string) => setSeedAsk(q)
+  const openAsk = (q?: string) => {
+    if (q) setSeedAsk(q)
+    setAskOpen(true)
+  }
 
   if (state.initialLoading && !state.data) return <div className="page"><LoadingState label="Working out your business metrics" /></div>
   if (!state.data) {
+    if (!state.error) {
+      return <div className="page"><LoadingState label="Working out your business metrics" /></div>
+    }
     const msg = describeError(state.error).message
     return (
       <div className="page">
@@ -118,16 +121,8 @@ function Workspace({ oid, name, choices, onSwitch }: {
   const proposed = o.metrics.filter((m) => m.status === 'proposed')
 
   return (
-    <div className="page page--fill layer-with-ask">
-      <div className="layer-shell">
-        <div className="layer-shell__main">
-          <PageHeader title={name}
-            actions={choices.length > 1 ? (
-              <select className="input" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
-                {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-              </select>
-            ) : null} />
-
+    <div className="page page--fill">
+      <div className="sem-shell">
           <p className="sem-summary">
             <span><BadgeCheck size={15} aria-hidden="true" /> <b>{o.summary.certified}</b> certified</span>
             <span><CircleHelp size={15} aria-hidden="true" /> <b>{o.summary.proposed}</b> proposed</span>
@@ -163,22 +158,48 @@ function Workspace({ oid, name, choices, onSwitch }: {
           </section>
 
           <AddInWords oid={oid} refresh={o.metrics.length} onAdded={(n) => { reload(); setOpen(n) }} />
-        </div>
-        <LayerAskAssistant
-          oid={oid}
-          layer="semantic"
-          seedQuestion={seedAsk}
-          onSeedConsumed={() => setSeedAsk(null)}
-          suggestions={semanticSuggestions(name, o)}
-          stats={(
-            <p>
-              I see <b>{formatCount(o.summary.certified)}</b> certified
-              {' '}· <b>{formatCount(o.summary.proposed)}</b> proposed
-              {o.summary.drift ? <> · <b>{formatCount(o.summary.drift)}</b> to check</> : null}.
-            </p>
-          )}
-        />
       </div>
+
+      <button
+        type="button"
+        className="cx-ask-fab"
+        aria-label="Open ask assistant"
+        aria-expanded={askOpen}
+        onClick={() => openAsk()}
+      >
+        <MessageSquare size={18} aria-hidden="true" />
+        <span>Ask</span>
+      </button>
+
+      {askOpen ? (
+        <div className="cx-ask-layer cx-ask-layer--right" role="presentation">
+          <button type="button" className="cx-ask-scrim" aria-label="Close ask" onClick={() => setAskOpen(false)} />
+          <aside className="cx-ask-drawer cx-ask-drawer--right" role="dialog" aria-modal="true" aria-label="Ask about semantic">
+            <header className="cx-ask-drawer__head">
+              <strong>Ask · Semantic</strong>
+              <button type="button" aria-label="Close" onClick={() => setAskOpen(false)}>
+                <X size={16} />
+              </button>
+            </header>
+            <div className="cx-ask-drawer__body">
+              <LayerAskAssistant
+                oid={oid}
+                layer="semantic"
+                seedQuestion={seedAsk}
+                onSeedConsumed={() => setSeedAsk(null)}
+                suggestions={semanticSuggestions(name, o)}
+                stats={(
+                  <p>
+                    I see <b>{formatCount(o.summary.certified)}</b> certified
+                    {' '}· <b>{formatCount(o.summary.proposed)}</b> proposed
+                    {o.summary.drift ? <> · <b>{formatCount(o.summary.drift)}</b> to check</> : null}.
+                  </p>
+                )}
+              />
+            </div>
+          </aside>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -216,8 +237,11 @@ function MetricCard({ m, active, onOpen, onAskAbout }: {
 function Decision({ oid, d, onDone }: { oid: string; d: SemDecision; onDone: (name: string) => void }) {
   const toast = useToast()
   const [busy, setBusy] = useState<string | null>(null)
-  const values = d.candidates.filter((c) => c.value !== null)
-  const option = useMemo(() => chartOption('bar', values.map((c) => c.title), values.map((c) => c.value as number), '', true), [values])
+  const values = d.candidates.filter((c) => c.value !== null && c.value !== undefined)
+  const option = useMemo(
+    () => chartOption('bar', values.map((c) => c.title), values.map((c) => c.value as number), '', true),
+    [values],
+  )
   const pick = async (name: string) => {
     setBusy(name)
     try {
@@ -233,12 +257,26 @@ function Decision({ oid, d, onDone }: { oid: string; d: SemDecision; onDone: (na
   return (
     <section className="sem-decision" aria-label={`Decide ${d.word}`}>
       <h2><Scale size={18} aria-hidden="true" /> {d.question}</h2>
-      <p className="kg-muted">Each bar is a different total someone could call {d.word}. Pick once; every screen, agent and spreadsheet then uses that one.</p>
-      <EChart option={option} ariaLabel={`Candidates for ${d.word}`} height={Math.max(160, values.length * 36)} />
+      <p className="kg-muted">
+        Each bar is a different total someone could call {d.word}. Pick once; every screen, agent and spreadsheet then uses that one.
+        {d.sampled ? ' Bars use a fast sample on large tables so the page stays responsive.' : null}
+      </p>
+      {values.length ? (
+        <EChart option={option} ariaLabel={`Candidates for ${d.word}`} height={Math.max(160, Math.min(values.length, 12) * 36)} />
+      ) : (
+        <p className="kg-muted">Totals are still preparing — pick from the list below by meaning.</p>
+      )}
       <div className="sem-decision__picks">
         {d.candidates.map((c) => (
           <div key={c.name} className="sem-pick">
-            <div><strong>{c.title}</strong><span className="kg-muted">{c.words}</span></div>
+            <div>
+              <strong>{c.title}</strong>
+              <span className="kg-muted">
+                {c.words}
+                {c.value != null ? ` · ${fmt(c.value)}` : null}
+                {c.sampled ? ' (sample)' : null}
+              </span>
+            </div>
             <Button size="sm" variant="secondary" loading={busy === c.name} disabled={Boolean(busy)} onClick={() => void pick(c.name)}>
               This one is {d.word}
             </Button>

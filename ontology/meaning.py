@@ -63,10 +63,11 @@ PRIORITY = {"you": 4, "metadata": 3, "ai": 2, "engine": 1}
 
 
 def sample_count() -> int:
+    # Fewer samples = faster AI meaning calls on wide / huge datasets.
     try:
-        return max(0, min(20, int(os.environ.get("STRATA_AI_SAMPLES", "5"))))
+        return max(0, min(12, int(os.environ.get("STRATA_AI_SAMPLES", "3"))))
     except ValueError:
-        return 5
+        return 3
 
 
 def ai_enabled() -> bool:

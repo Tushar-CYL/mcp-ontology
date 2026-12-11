@@ -115,9 +115,9 @@ def test_ai_switch_and_sample_setting(monkeypatch):
     monkeypatch.setenv("STRATA_AI", "off")
     assert mn.ai_enabled() is False
     monkeypatch.setenv("STRATA_AI_SAMPLES", "99")
-    assert mn.sample_count() == 20
+    assert mn.sample_count() == 12
     monkeypatch.setenv("STRATA_AI_SAMPLES", "x")
-    assert mn.sample_count() == 5
+    assert mn.sample_count() == 3
 
 
 def test_workbook_is_valid_xlsx():

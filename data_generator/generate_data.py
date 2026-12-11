@@ -496,7 +496,8 @@ Any column except id may have null_rate (0-0.9)."""
 
 def _prompt(domain: str, tables: int) -> list[dict]:
     system = ("You design realistic relational data models for synthetic data in any industry. "
-              "You know how real companies in each domain actually organise their data.")
+              "You know how real companies in each domain actually organise their data. "
+              "Every domain gets its OWN vocabulary — never a generic retail shop model.")
     user = f"""Design a data model for the domain: {domain}
 
 Make {tables} tables (give or take two) that a real organisation in this domain would keep.
@@ -509,6 +510,10 @@ Rules:
 - 6-14 columns per table. Mix categories (with realistic values), amounts (plausible ranges), dates (2019-2025), flags and ids.
 - Include derived totals where the domain has them (e.g. line_total = quantity * unit_price).
 - Table and column names: lowercase snake_case, no spaces.
+- CRITICAL: invent names that belong to THIS domain only. Pharma → drug, patient, trial, adverse_event;
+  airline → aircraft, flight_leg, booking; banking → account, ledger_entry, loan. Do NOT reuse
+  retail/e-commerce names (customer, product, sales_order, order_line, shipment, payment, return_item)
+  unless the domain itself is retail, commerce, CPG or e-commerce.
 
 {_SPEC}"""
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -569,22 +574,44 @@ def _design(domain: str, tables: int, client, progress=print) -> dict:
 
 
 # ---------------------------------------------------------------- the offline design
-def builtin_blueprint(domain: str, tables: int = 12) -> dict:
-    """A general business model, used when no AI is available. It is not specific to
-    the domain, but it is realistic, related and valid."""
-    d = domain.strip()[:60] or "business"
+def _cat(name, values, **kw):
+    return {"name": name, "type": "category", "values": values, **kw}
 
-    def cat(name, values, **kw):
-        return {"name": name, "type": "category", "values": values, **kw}
-    all_tables = [
+
+def _domain_pack(domain: str) -> str:
+    """Pick a built-in industry pack from the domain text (stable per phrase)."""
+    d = (domain or "").lower()
+    rules = [
+        (("pharma", "biotech", "clinical", "drug", "life science", "life sciences",
+          "pharmac", "oncolog", "therapeut"), "pharma"),
+        (("airline", "aviation", "airport", "flight", "aircraft"), "airline"),
+        (("bank", "financ", "insur", "lending", "credit", "fintech", "wealth"), "banking"),
+        (("hospital", "health", "clinic", "patient", "medical", "ehr", "care"), "healthcare"),
+        (("logistics", "warehouse", "freight", "shipping", "supply chain", "transport"), "logistics"),
+        (("telecom", "mobile", "network", "broadband", "5g", "subscriber"), "telecom"),
+        (("universit", "school", "education", "student", "campus", "college"), "education"),
+        (("retail", "commerce", "e-commerce", "ecommerce", "shop", "cpg", "fmcg",
+          "consumer goods", "grocery", "store"), "retail"),
+    ]
+    for keys, kind in rules:
+        if any(k in d for k in keys):
+            return kind
+    kinds = ("pharma", "airline", "banking", "healthcare", "logistics", "telecom",
+             "education", "retail")
+    h = int(hashlib.sha1(d.encode("utf-8")).hexdigest(), 16)
+    return kinds[h % len(kinds)]
+
+
+def _pack_retail() -> list[dict]:
+    return [
         {"name": "region", "group": "Reference", "rows_weight": 0.0005, "columns": [
             {"name": "region_id", "type": "id", "prefix": "RG-", "width": 3},
-            cat("region_name", ["North", "South", "East", "West", "Central", "International"]),
+            _cat("region_name", ["North", "South", "East", "West", "Central", "International"]),
             {"name": "country", "type": "country"}]},
-        {"name": "category", "group": "Reference", "rows_weight": 0.0008, "columns": [
+        {"name": "product_category", "group": "Reference", "rows_weight": 0.0008, "columns": [
             {"name": "category_id", "type": "id", "prefix": "CAT-", "width": 3},
-            cat("category_name", ["Standard", "Premium", "Economy", "Seasonal", "Bundle", "Service", "Accessory"]),
-            cat("department", ["A", "B", "C", "D"])]},
+            _cat("category_name", ["Standard", "Premium", "Economy", "Seasonal", "Bundle", "Service"]),
+            _cat("department", ["A", "B", "C", "D"])]},
         {"name": "customer", "group": "Master data", "rows_weight": 0.08, "columns": [
             {"name": "customer_id", "type": "id", "prefix": "C", "width": 7},
             {"name": "customer_name", "type": "company"},
@@ -593,24 +620,24 @@ def builtin_blueprint(domain: str, tables: int = 12) -> dict:
             {"name": "phone", "type": "phone", "null_rate": 0.1},
             {"name": "city", "type": "city"},
             {"name": "region_id", "type": "fk", "ref": "region"},
-            cat("segment", ["Small business", "Mid-market", "Enterprise", "Consumer"], weights=[5, 3, 1.5, 6]),
+            _cat("segment", ["Small business", "Mid-market", "Enterprise", "Consumer"], weights=[5, 3, 1.5, 6]),
             {"name": "customer_since", "type": "date", "start": "2016-01-01", "end": "2025-06-30"},
             {"name": "is_active", "type": "bool", "p_true": 0.86}]},
         {"name": "product", "group": "Master data", "rows_weight": 0.02, "columns": [
             {"name": "product_id", "type": "id", "prefix": "P", "width": 6},
             {"name": "sku", "type": "code", "pattern": "??-####-?"},
             {"name": "product_name", "type": "text", "words": 3},
-            {"name": "category_id", "type": "fk", "ref": "category"},
+            {"name": "category_id", "type": "fk", "ref": "product_category"},
             {"name": "list_price", "type": "decimal", "min": 2, "max": 2500, "skew": 2.8},
             {"name": "unit_cost", "type": "decimal", "min": 1, "max": 1500, "skew": 2.8},
-            cat("status", ["Active", "Active", "Discontinued", "New"], weights=[8, 1, 1, 2]),
+            _cat("status", ["Active", "Active", "Discontinued", "New"], weights=[8, 1, 1, 2]),
             {"name": "launched_on", "type": "date", "start": "2015-01-01", "end": "2025-03-31"}]},
         {"name": "sales_order", "group": "Transactions", "rows_weight": 0.35, "columns": [
             {"name": "order_id", "type": "id", "prefix": "SO-", "width": 9},
             {"name": "customer_id", "type": "fk", "ref": "customer", "skew": True},
             {"name": "ordered_at", "type": "datetime", "start": "2022-01-01", "end": "2025-06-30"},
-            cat("channel", ["Online", "Store", "Partner", "Phone"], weights=[5, 3, 2, 1]),
-            cat("status", ["Delivered", "Shipped", "Processing", "Cancelled"], weights=[12, 3, 2, 1]),
+            _cat("channel", ["Online", "Store", "Partner", "Phone"], weights=[5, 3, 2, 1]),
+            _cat("status", ["Delivered", "Shipped", "Processing", "Cancelled"], weights=[12, 3, 2, 1]),
             {"name": "discount_pct", "type": "decimal", "min": 0, "max": 25, "decimals": 1, "skew": 3}]},
         {"name": "order_line", "group": "Transactions", "rows_weight": 1.0, "columns": [
             {"name": "line_id", "type": "id"},
@@ -623,42 +650,590 @@ def builtin_blueprint(domain: str, tables: int = 12) -> dict:
             {"name": "payment_id", "type": "id", "prefix": "PAY-", "width": 9},
             {"name": "order_id", "type": "fk", "ref": "sales_order"},
             {"name": "paid_at", "type": "datetime", "start": "2022-01-01", "end": "2025-07-31"},
-            cat("method", ["Card", "Bank transfer", "Invoice", "Cash"], weights=[6, 3, 2, 1]),
+            _cat("method", ["Card", "Bank transfer", "Invoice", "Cash"], weights=[6, 3, 2, 1]),
             {"name": "amount", "type": "decimal", "min": 5, "max": 9000, "skew": 3}]},
         {"name": "supplier", "group": "Master data", "rows_weight": 0.01, "columns": [
             {"name": "supplier_id", "type": "id", "prefix": "SUP-", "width": 5},
             {"name": "supplier_name", "type": "company"},
             {"name": "region_id", "type": "fk", "ref": "region"},
-            cat("rating", ["A", "B", "C"], weights=[5, 4, 1]),
+            _cat("rating", ["A", "B", "C"], weights=[5, 4, 1]),
             {"name": "lead_time_days", "type": "int", "min": 1, "max": 90}]},
         {"name": "employee", "group": "Master data", "rows_weight": 0.005, "columns": [
             {"name": "employee_id", "type": "id", "prefix": "E", "width": 5},
             {"name": "full_name", "type": "name"},
             {"name": "email", "type": "email"},
             {"name": "region_id", "type": "fk", "ref": "region"},
-            cat("role", ["Sales", "Support", "Operations", "Finance", "Management"], weights=[5, 4, 4, 2, 1]),
+            _cat("role", ["Sales", "Support", "Operations", "Finance", "Management"], weights=[5, 4, 4, 2, 1]),
             {"name": "hired_on", "type": "date", "start": "2008-01-01", "end": "2025-05-31"}]},
         {"name": "shipment", "group": "Transactions", "rows_weight": 0.3, "columns": [
             {"name": "shipment_id", "type": "id", "prefix": "SH-", "width": 9},
             {"name": "order_id", "type": "fk", "ref": "sales_order"},
             {"name": "shipped_at", "type": "datetime", "start": "2022-01-02", "end": "2025-07-15"},
-            cat("carrier", ["FastShip", "BlueLine", "GlobalPost", "LocalCourier"], weights=[4, 3, 2, 1]),
+            _cat("carrier", ["FastShip", "BlueLine", "GlobalPost", "LocalCourier"], weights=[4, 3, 2, 1]),
             {"name": "weight_kg", "type": "decimal", "min": 0.1, "max": 80, "skew": 3}]},
         {"name": "return_item", "group": "Transactions", "rows_weight": 0.03, "columns": [
             {"name": "return_id", "type": "id", "prefix": "RT-", "width": 8},
             {"name": "line_id", "type": "fk", "ref": "order_line"},
-            cat("reason", ["Damaged", "Wrong item", "Not needed", "Late delivery", "Quality"], weights=[3, 2, 4, 2, 1]),
+            _cat("reason", ["Damaged", "Wrong item", "Not needed", "Late delivery", "Quality"], weights=[3, 2, 4, 2, 1]),
             {"name": "returned_on", "type": "date", "start": "2022-02-01", "end": "2025-08-15"},
             {"name": "refund_amount", "type": "decimal", "min": 2, "max": 2500, "skew": 2.8}]},
-        {"name": "location", "group": "Reference", "rows_weight": 0.002, "columns": [
+        {"name": "store_location", "group": "Reference", "rows_weight": 0.002, "columns": [
             {"name": "location_id", "type": "id", "prefix": "LOC-", "width": 4},
             {"name": "location_name", "type": "city"},
             {"name": "region_id", "type": "fk", "ref": "region"},
-            cat("kind", ["Warehouse", "Store", "Office", "Service centre"])]},
+            _cat("kind", ["Warehouse", "Store", "Office", "Service centre"])]},
     ]
+
+
+def _pack_pharma() -> list[dict]:
+    return [
+        {"name": "therapeutic_area", "group": "Reference", "rows_weight": 0.0004, "columns": [
+            {"name": "area_id", "type": "id", "prefix": "TA-", "width": 3},
+            _cat("area_name", ["Oncology", "Cardiology", "Immunology", "Infectious disease", "Neurology", "Metabolic"]),
+            {"name": "description", "type": "text", "words": 6}]},
+        {"name": "molecule", "group": "Master data", "rows_weight": 0.004, "columns": [
+            {"name": "molecule_id", "type": "id", "prefix": "MOL-", "width": 5},
+            {"name": "molecule_name", "type": "text", "words": 2},
+            {"name": "area_id", "type": "fk", "ref": "therapeutic_area"},
+            _cat("modality", ["Small molecule", "Biologic", "Cell therapy", "Vaccine"], weights=[5, 3, 1, 1]),
+            _cat("development_stage", ["Discovery", "Preclinical", "Phase I", "Phase II", "Phase III", "Approved"],
+                 weights=[2, 2, 2, 2, 2, 3])]},
+        {"name": "site", "group": "Reference", "rows_weight": 0.002, "columns": [
+            {"name": "site_id", "type": "id", "prefix": "SITE-", "width": 4},
+            {"name": "site_name", "type": "company"},
+            {"name": "city", "type": "city"},
+            {"name": "country", "type": "country"},
+            _cat("site_type", ["Hospital", "Clinic", "Academic", "CRO"], weights=[5, 3, 2, 2])]},
+        {"name": "investigator", "group": "Master data", "rows_weight": 0.008, "columns": [
+            {"name": "investigator_id", "type": "id", "prefix": "INV-", "width": 5},
+            {"name": "full_name", "type": "name"},
+            {"name": "email", "type": "email"},
+            {"name": "site_id", "type": "fk", "ref": "site"},
+            _cat("specialty", ["Oncology", "Cardiology", "Immunology", "General", "Neurology"], weights=[3, 2, 2, 2, 1])]},
+        {"name": "clinical_trial", "group": "Master data", "rows_weight": 0.01, "columns": [
+            {"name": "trial_id", "type": "id", "prefix": "CT-", "width": 6},
+            {"name": "protocol_code", "type": "code", "pattern": "PROT-????-####"},
+            {"name": "molecule_id", "type": "fk", "ref": "molecule"},
+            _cat("phase", ["I", "II", "III", "IV"], weights=[2, 3, 4, 1]),
+            _cat("status", ["Recruiting", "Active", "Completed", "Terminated"], weights=[3, 4, 4, 1]),
+            {"name": "started_on", "type": "date", "start": "2018-01-01", "end": "2025-06-01"}]},
+        {"name": "patient", "group": "Master data", "rows_weight": 0.12, "columns": [
+            {"name": "patient_id", "type": "id", "prefix": "PT-", "width": 7},
+            {"name": "year_of_birth", "type": "int", "min": 1935, "max": 2005},
+            _cat("sex", ["F", "M", "Other"], weights=[10, 10, 1]),
+            {"name": "site_id", "type": "fk", "ref": "site"},
+            {"name": "enrolled_on", "type": "date", "start": "2019-01-01", "end": "2025-08-01"},
+            {"name": "is_active", "type": "bool", "p_true": 0.82}]},
+        {"name": "trial_enrollment", "group": "Transactions", "rows_weight": 0.35, "columns": [
+            {"name": "enrollment_id", "type": "id", "prefix": "ENR-", "width": 8},
+            {"name": "trial_id", "type": "fk", "ref": "clinical_trial", "skew": True},
+            {"name": "patient_id", "type": "fk", "ref": "patient", "skew": True},
+            {"name": "investigator_id", "type": "fk", "ref": "investigator"},
+            {"name": "enrolled_at", "type": "datetime", "start": "2019-02-01", "end": "2025-08-15"},
+            _cat("arm", ["Treatment", "Control", "Open label"], weights=[5, 4, 1])]},
+        {"name": "adverse_event", "group": "Transactions", "rows_weight": 1.0, "columns": [
+            {"name": "event_id", "type": "id", "prefix": "AE-", "width": 9},
+            {"name": "enrollment_id", "type": "fk", "ref": "trial_enrollment"},
+            _cat("severity", ["Mild", "Moderate", "Severe", "Life-threatening"], weights=[6, 3, 1.5, 0.5]),
+            _cat("outcome", ["Resolved", "Ongoing", "Recovered with sequelae", "Fatal"], weights=[7, 3, 1, 0.2]),
+            {"name": "onset_at", "type": "datetime", "start": "2019-03-01", "end": "2025-09-01"},
+            {"name": "related_to_drug", "type": "bool", "p_true": 0.35}]},
+        {"name": "lab_result", "group": "Transactions", "rows_weight": 0.8, "columns": [
+            {"name": "result_id", "type": "id", "prefix": "LAB-", "width": 9},
+            {"name": "enrollment_id", "type": "fk", "ref": "trial_enrollment"},
+            _cat("analyte", ["ALT", "AST", "Creatinine", "Hemoglobin", "WBC", "Platelets"], weights=[2, 2, 2, 2, 2, 2]),
+            {"name": "value_num", "type": "decimal", "min": 0.1, "max": 400, "skew": 2},
+            {"name": "measured_at", "type": "datetime", "start": "2019-03-01", "end": "2025-09-01"}]},
+        {"name": "drug_batch", "group": "Master data", "rows_weight": 0.02, "columns": [
+            {"name": "batch_id", "type": "id", "prefix": "BAT-", "width": 6},
+            {"name": "molecule_id", "type": "fk", "ref": "molecule"},
+            {"name": "lot_code", "type": "code", "pattern": "LOT-####??"},
+            {"name": "manufactured_on", "type": "date", "start": "2018-01-01", "end": "2025-05-01"},
+            {"name": "expiry_on", "type": "date", "start": "2024-01-01", "end": "2028-12-31"}]},
+        {"name": "batch_dispense", "group": "Transactions", "rows_weight": 0.4, "columns": [
+            {"name": "dispense_id", "type": "id", "prefix": "DSP-", "width": 8},
+            {"name": "batch_id", "type": "fk", "ref": "drug_batch"},
+            {"name": "enrollment_id", "type": "fk", "ref": "trial_enrollment"},
+            {"name": "units", "type": "int", "min": 1, "max": 12},
+            {"name": "dispensed_at", "type": "datetime", "start": "2019-04-01", "end": "2025-09-01"}]},
+        {"name": "regulatory_submission", "group": "Transactions", "rows_weight": 0.05, "columns": [
+            {"name": "submission_id", "type": "id", "prefix": "REG-", "width": 6},
+            {"name": "trial_id", "type": "fk", "ref": "clinical_trial"},
+            _cat("authority", ["FDA", "EMA", "MHRA", "PMDA", "CDSCO"], weights=[4, 3, 1, 1, 1]),
+            _cat("submission_type", ["IND", "NDA", "BLA", "CTA", "Variation"], weights=[3, 2, 1, 2, 2]),
+            {"name": "submitted_on", "type": "date", "start": "2019-01-01", "end": "2025-08-01"}]},
+    ]
+
+
+def _pack_airline() -> list[dict]:
+    return [
+        {"name": "airport", "group": "Reference", "rows_weight": 0.002, "columns": [
+            {"name": "airport_id", "type": "id", "prefix": "AP-", "width": 4},
+            {"name": "iata_code", "type": "code", "pattern": "???"},
+            {"name": "city", "type": "city"},
+            {"name": "country", "type": "country"},
+            _cat("hub_tier", ["Major hub", "Secondary", "Regional"], weights=[2, 3, 5])]},
+        {"name": "aircraft_type", "group": "Reference", "rows_weight": 0.0006, "columns": [
+            {"name": "type_id", "type": "id", "prefix": "AT-", "width": 3},
+            _cat("manufacturer", ["Airbus", "Boeing", "Embraer", "ATR"], weights=[4, 4, 1, 1]),
+            {"name": "model", "type": "category", "depends_on": "manufacturer",
+             "values_by": {"Airbus": ["A320", "A321", "A330", "A350"],
+                           "Boeing": ["737", "787", "777", "747"],
+                           "Embraer": ["E175", "E190"], "ATR": ["ATR72"]},
+             "values": ["A320", "737", "787"]},
+            {"name": "seats", "type": "int", "min": 70, "max": 400}]},
+        {"name": "aircraft", "group": "Master data", "rows_weight": 0.01, "columns": [
+            {"name": "aircraft_id", "type": "id", "prefix": "AC-", "width": 5},
+            {"name": "tail_number", "type": "code", "pattern": "??-###??"},
+            {"name": "type_id", "type": "fk", "ref": "aircraft_type"},
+            {"name": "delivered_on", "type": "date", "start": "2005-01-01", "end": "2025-01-01"},
+            {"name": "is_active", "type": "bool", "p_true": 0.92}]},
+        {"name": "crew_member", "group": "Master data", "rows_weight": 0.02, "columns": [
+            {"name": "crew_id", "type": "id", "prefix": "CR-", "width": 5},
+            {"name": "full_name", "type": "name"},
+            {"name": "email", "type": "email"},
+            _cat("role", ["Captain", "First officer", "Cabin lead", "Cabin crew"], weights=[1, 1, 1, 6]),
+            {"name": "hired_on", "type": "date", "start": "2000-01-01", "end": "2025-05-01"}]},
+        {"name": "flight_schedule", "group": "Master data", "rows_weight": 0.05, "columns": [
+            {"name": "schedule_id", "type": "id", "prefix": "SK-", "width": 6},
+            {"name": "flight_number", "type": "code", "pattern": "??####"},
+            {"name": "origin_id", "type": "fk", "ref": "airport"},
+            {"name": "dest_id", "type": "fk", "ref": "airport"},
+            {"name": "depart_local", "type": "text", "words": 1},
+            _cat("days_of_week", ["Daily", "Weekdays", "Weekends", "MWF", "TuThSa"], weights=[4, 3, 1, 1, 1])]},
+        {"name": "passenger", "group": "Master data", "rows_weight": 0.15, "columns": [
+            {"name": "passenger_id", "type": "id", "prefix": "PAX-", "width": 7},
+            {"name": "full_name", "type": "name"},
+            {"name": "email", "type": "email", "null_rate": 0.05},
+            {"name": "loyalty_tier", "type": "category",
+             "values": ["None", "Silver", "Gold", "Platinum"], "weights": [8, 3, 2, 1]}]},
+        {"name": "flight_leg", "group": "Transactions", "rows_weight": 0.4, "columns": [
+            {"name": "leg_id", "type": "id", "prefix": "LEG-", "width": 8},
+            {"name": "schedule_id", "type": "fk", "ref": "flight_schedule", "skew": True},
+            {"name": "aircraft_id", "type": "fk", "ref": "aircraft"},
+            {"name": "scheduled_depart", "type": "datetime", "start": "2023-01-01", "end": "2025-09-01"},
+            {"name": "actual_depart", "type": "datetime", "after": "scheduled_depart", "offset_minutes": [0, 180]},
+            _cat("status", ["On time", "Delayed", "Cancelled", "Diverted"], weights=[10, 3, 0.5, 0.2])]},
+        {"name": "booking", "group": "Transactions", "rows_weight": 1.0, "columns": [
+            {"name": "booking_id", "type": "id", "prefix": "PNR-", "width": 8},
+            {"name": "passenger_id", "type": "fk", "ref": "passenger", "skew": True},
+            {"name": "leg_id", "type": "fk", "ref": "flight_leg", "skew": True},
+            {"name": "booked_at", "type": "datetime", "start": "2022-06-01", "end": "2025-09-01"},
+            _cat("cabin", ["Economy", "Premium economy", "Business", "First"], weights=[10, 2, 1.5, 0.3]),
+            {"name": "fare_amount", "type": "decimal", "min": 40, "max": 4500, "skew": 2.5}]},
+        {"name": "crew_assignment", "group": "Transactions", "rows_weight": 0.5, "columns": [
+            {"name": "assignment_id", "type": "id", "prefix": "CA-", "width": 8},
+            {"name": "leg_id", "type": "fk", "ref": "flight_leg"},
+            {"name": "crew_id", "type": "fk", "ref": "crew_member"},
+            _cat("duty", ["Operate", "Deadhead", "Reserve"], weights=[8, 1, 1])]},
+        {"name": "baggage", "group": "Transactions", "rows_weight": 0.6, "columns": [
+            {"name": "bag_id", "type": "id", "prefix": "BAG-", "width": 8},
+            {"name": "booking_id", "type": "fk", "ref": "booking"},
+            {"name": "weight_kg", "type": "decimal", "min": 2, "max": 32, "skew": 2},
+            _cat("status", ["Checked", "Loaded", "Delivered", "Delayed"], weights=[2, 3, 6, 1])]},
+        {"name": "turnaround_event", "group": "Transactions", "rows_weight": 0.25, "columns": [
+            {"name": "event_id", "type": "id", "prefix": "TA-", "width": 8},
+            {"name": "leg_id", "type": "fk", "ref": "flight_leg"},
+            _cat("service", ["Fuel", "Catering", "Cleaning", "Maintenance", "Boarding"], weights=[2, 2, 2, 1, 3]),
+            {"name": "started_at", "type": "datetime", "start": "2023-01-01", "end": "2025-09-01"},
+            {"name": "duration_min", "type": "int", "min": 10, "max": 120}]},
+        {"name": "delay_code", "group": "Reference", "rows_weight": 0.0005, "columns": [
+            {"name": "delay_id", "type": "id", "prefix": "DLY-", "width": 3},
+            _cat("code", ["WEATHER", "ATC", "TECH", "CREW", "PAX", "LATE_IN"], weights=[2, 2, 2, 1, 1, 2]),
+            {"name": "description", "type": "text", "words": 5}]},
+    ]
+
+
+def _pack_banking() -> list[dict]:
+    return [
+        {"name": "branch", "group": "Reference", "rows_weight": 0.001, "columns": [
+            {"name": "branch_id", "type": "id", "prefix": "BR-", "width": 4},
+            {"name": "branch_name", "type": "text", "words": 2},
+            {"name": "city", "type": "city"},
+            {"name": "country", "type": "country"}]},
+        {"name": "product_type", "group": "Reference", "rows_weight": 0.0004, "columns": [
+            {"name": "product_type_id", "type": "id", "prefix": "PT-", "width": 3},
+            _cat("product_name", ["Current account", "Savings", "Credit card", "Mortgage", "Personal loan", "Investment"]),
+            _cat("risk_class", ["Low", "Medium", "High"], weights=[4, 4, 2])]},
+        {"name": "party", "group": "Master data", "rows_weight": 0.1, "columns": [
+            {"name": "party_id", "type": "id", "prefix": "PTY-", "width": 7},
+            {"name": "legal_name", "type": "company"},
+            {"name": "contact_name", "type": "name"},
+            {"name": "email", "type": "email", "null_rate": 0.04},
+            {"name": "branch_id", "type": "fk", "ref": "branch"},
+            _cat("party_type", ["Retail", "SME", "Corporate"], weights=[8, 2, 1]),
+            {"name": "onboarded_on", "type": "date", "start": "2012-01-01", "end": "2025-06-01"}]},
+        {"name": "account", "group": "Master data", "rows_weight": 0.15, "columns": [
+            {"name": "account_id", "type": "id", "prefix": "ACC-", "width": 8},
+            {"name": "party_id", "type": "fk", "ref": "party", "skew": True},
+            {"name": "product_type_id", "type": "fk", "ref": "product_type"},
+            {"name": "opened_on", "type": "date", "start": "2014-01-01", "end": "2025-08-01"},
+            _cat("currency", ["USD", "EUR", "GBP", "INR", "SGD"], weights=[5, 3, 2, 2, 1]),
+            {"name": "is_open", "type": "bool", "p_true": 0.9}]},
+        {"name": "card", "group": "Master data", "rows_weight": 0.08, "columns": [
+            {"name": "card_id", "type": "id", "prefix": "CRD-", "width": 8},
+            {"name": "account_id", "type": "fk", "ref": "account"},
+            _cat("network", ["Visa", "Mastercard", "Amex"], weights=[5, 4, 1]),
+            {"name": "issued_on", "type": "date", "start": "2018-01-01", "end": "2025-08-01"},
+            {"name": "is_blocked", "type": "bool", "p_true": 0.04}]},
+        {"name": "ledger_entry", "group": "Transactions", "rows_weight": 1.0, "columns": [
+            {"name": "entry_id", "type": "id", "prefix": "LE-", "width": 10},
+            {"name": "account_id", "type": "fk", "ref": "account", "skew": True},
+            {"name": "posted_at", "type": "datetime", "start": "2022-01-01", "end": "2025-09-01"},
+            {"name": "amount", "type": "decimal", "min": 1, "max": 25000, "skew": 3},
+            _cat("direction", ["Credit", "Debit"], weights=[1, 1]),
+            _cat("channel", ["Branch", "ATM", "Online", "Mobile", "Card"], weights=[1, 2, 3, 4, 5])]},
+        {"name": "loan", "group": "Master data", "rows_weight": 0.04, "columns": [
+            {"name": "loan_id", "type": "id", "prefix": "LN-", "width": 7},
+            {"name": "party_id", "type": "fk", "ref": "party"},
+            {"name": "principal", "type": "decimal", "min": 1000, "max": 800000, "skew": 2.5},
+            {"name": "rate_pct", "type": "decimal", "min": 1, "max": 18, "decimals": 2},
+            {"name": "started_on", "type": "date", "start": "2016-01-01", "end": "2025-06-01"},
+            _cat("status", ["Current", "Arrears", "Closed", "Charged off"], weights=[10, 2, 3, 0.5])]},
+        {"name": "loan_payment", "group": "Transactions", "rows_weight": 0.5, "columns": [
+            {"name": "payment_id", "type": "id", "prefix": "LP-", "width": 9},
+            {"name": "loan_id", "type": "fk", "ref": "loan"},
+            {"name": "paid_at", "type": "datetime", "start": "2016-02-01", "end": "2025-09-01"},
+            {"name": "amount", "type": "decimal", "min": 50, "max": 15000, "skew": 2.5}]},
+        {"name": "fraud_alert", "group": "Transactions", "rows_weight": 0.05, "columns": [
+            {"name": "alert_id", "type": "id", "prefix": "FA-", "width": 8},
+            {"name": "entry_id", "type": "fk", "ref": "ledger_entry"},
+            _cat("severity", ["Low", "Medium", "High"], weights=[5, 3, 1]),
+            {"name": "raised_at", "type": "datetime", "start": "2022-01-01", "end": "2025-09-01"},
+            {"name": "resolved", "type": "bool", "p_true": 0.7}]},
+        {"name": "kyc_check", "group": "Transactions", "rows_weight": 0.08, "columns": [
+            {"name": "check_id", "type": "id", "prefix": "KYC-", "width": 8},
+            {"name": "party_id", "type": "fk", "ref": "party"},
+            _cat("result", ["Pass", "Fail", "Review"], weights=[8, 1, 2]),
+            {"name": "checked_on", "type": "date", "start": "2015-01-01", "end": "2025-08-01"}]},
+        {"name": "advisor", "group": "Master data", "rows_weight": 0.005, "columns": [
+            {"name": "advisor_id", "type": "id", "prefix": "ADV-", "width": 5},
+            {"name": "full_name", "type": "name"},
+            {"name": "branch_id", "type": "fk", "ref": "branch"},
+            _cat("desk", ["Retail", "Wealth", "Commercial"], weights=[5, 2, 2])]},
+        {"name": "advice_session", "group": "Transactions", "rows_weight": 0.1, "columns": [
+            {"name": "session_id", "type": "id", "prefix": "SES-", "width": 8},
+            {"name": "advisor_id", "type": "fk", "ref": "advisor"},
+            {"name": "party_id", "type": "fk", "ref": "party"},
+            {"name": "held_at", "type": "datetime", "start": "2020-01-01", "end": "2025-09-01"},
+            {"name": "duration_min", "type": "int", "min": 15, "max": 120}]},
+    ]
+
+
+def _pack_healthcare() -> list[dict]:
+    return [
+        {"name": "facility", "group": "Reference", "rows_weight": 0.001, "columns": [
+            {"name": "facility_id", "type": "id", "prefix": "FAC-", "width": 4},
+            {"name": "facility_name", "type": "company"},
+            {"name": "city", "type": "city"},
+            _cat("facility_type", ["Hospital", "Clinic", "Lab", "Imaging"], weights=[4, 4, 1, 1])]},
+        {"name": "department", "group": "Reference", "rows_weight": 0.001, "columns": [
+            {"name": "department_id", "type": "id", "prefix": "DEP-", "width": 3},
+            _cat("department_name", ["Emergency", "Cardiology", "Orthopedics", "Pediatrics", "Oncology", "General"]),
+            {"name": "facility_id", "type": "fk", "ref": "facility"}]},
+        {"name": "clinician", "group": "Master data", "rows_weight": 0.02, "columns": [
+            {"name": "clinician_id", "type": "id", "prefix": "CLN-", "width": 5},
+            {"name": "full_name", "type": "name"},
+            {"name": "department_id", "type": "fk", "ref": "department"},
+            _cat("role", ["Physician", "Nurse", "Technician", "Resident"], weights=[3, 5, 2, 2])]},
+        {"name": "patient", "group": "Master data", "rows_weight": 0.12, "columns": [
+            {"name": "patient_id", "type": "id", "prefix": "PAT-", "width": 7},
+            {"name": "full_name", "type": "name"},
+            {"name": "year_of_birth", "type": "int", "min": 1930, "max": 2020},
+            _cat("sex", ["F", "M", "Other"], weights=[10, 10, 1]),
+            {"name": "registered_on", "type": "date", "start": "2010-01-01", "end": "2025-08-01"}]},
+        {"name": "encounter", "group": "Transactions", "rows_weight": 0.5, "columns": [
+            {"name": "encounter_id", "type": "id", "prefix": "ENC-", "width": 8},
+            {"name": "patient_id", "type": "fk", "ref": "patient", "skew": True},
+            {"name": "facility_id", "type": "fk", "ref": "facility"},
+            {"name": "clinician_id", "type": "fk", "ref": "clinician"},
+            {"name": "admitted_at", "type": "datetime", "start": "2021-01-01", "end": "2025-09-01"},
+            _cat("encounter_class", ["Inpatient", "Outpatient", "Emergency", "Telehealth"], weights=[2, 6, 2, 1])]},
+        {"name": "diagnosis", "group": "Transactions", "rows_weight": 0.7, "columns": [
+            {"name": "diagnosis_id", "type": "id", "prefix": "DX-", "width": 8},
+            {"name": "encounter_id", "type": "fk", "ref": "encounter"},
+            {"name": "icd_code", "type": "code", "pattern": "?##.?"},
+            _cat("priority", ["Primary", "Secondary"], weights=[1, 2])]},
+        {"name": "procedure_event", "group": "Transactions", "rows_weight": 0.4, "columns": [
+            {"name": "procedure_id", "type": "id", "prefix": "PR-", "width": 8},
+            {"name": "encounter_id", "type": "fk", "ref": "encounter"},
+            {"name": "cpt_code", "type": "code", "pattern": "#####"},
+            {"name": "performed_at", "type": "datetime", "start": "2021-01-01", "end": "2025-09-01"}]},
+        {"name": "medication_order", "group": "Transactions", "rows_weight": 1.0, "columns": [
+            {"name": "order_id", "type": "id", "prefix": "RX-", "width": 9},
+            {"name": "encounter_id", "type": "fk", "ref": "encounter"},
+            {"name": "drug_name", "type": "text", "words": 2},
+            {"name": "dose_mg", "type": "decimal", "min": 1, "max": 1000, "skew": 2},
+            {"name": "ordered_at", "type": "datetime", "start": "2021-01-01", "end": "2025-09-01"}]},
+        {"name": "lab_order", "group": "Transactions", "rows_weight": 0.6, "columns": [
+            {"name": "lab_id", "type": "id", "prefix": "LB-", "width": 8},
+            {"name": "encounter_id", "type": "fk", "ref": "encounter"},
+            _cat("panel", ["CBC", "Metabolic", "Lipid", "Coagulation", "Culture"], weights=[3, 3, 2, 1, 1]),
+            {"name": "ordered_at", "type": "datetime", "start": "2021-01-01", "end": "2025-09-01"}]},
+        {"name": "claim", "group": "Transactions", "rows_weight": 0.35, "columns": [
+            {"name": "claim_id", "type": "id", "prefix": "CLM-", "width": 8},
+            {"name": "encounter_id", "type": "fk", "ref": "encounter"},
+            {"name": "billed_amount", "type": "decimal", "min": 50, "max": 80000, "skew": 3},
+            {"name": "paid_amount", "type": "decimal", "min": 0, "max": 80000, "skew": 3},
+            _cat("status", ["Submitted", "Paid", "Denied", "Appealed"], weights=[3, 6, 1, 1])]},
+        {"name": "allergy", "group": "Master data", "rows_weight": 0.05, "columns": [
+            {"name": "allergy_id", "type": "id", "prefix": "ALG-", "width": 7},
+            {"name": "patient_id", "type": "fk", "ref": "patient"},
+            _cat("substance", ["Penicillin", "Peanut", "Latex", "Iodine", "Aspirin"], weights=[3, 2, 1, 1, 2]),
+            _cat("severity", ["Mild", "Moderate", "Severe"], weights=[4, 3, 1])]},
+        {"name": "appointment", "group": "Transactions", "rows_weight": 0.3, "columns": [
+            {"name": "appointment_id", "type": "id", "prefix": "APT-", "width": 8},
+            {"name": "patient_id", "type": "fk", "ref": "patient"},
+            {"name": "clinician_id", "type": "fk", "ref": "clinician"},
+            {"name": "scheduled_at", "type": "datetime", "start": "2022-01-01", "end": "2025-12-01"},
+            _cat("status", ["Booked", "Completed", "No-show", "Cancelled"], weights=[3, 6, 1, 1])]},
+    ]
+
+
+def _pack_logistics() -> list[dict]:
+    return [
+        {"name": "warehouse", "group": "Reference", "rows_weight": 0.001, "columns": [
+            {"name": "warehouse_id", "type": "id", "prefix": "WH-", "width": 4},
+            {"name": "warehouse_name", "type": "text", "words": 2},
+            {"name": "city", "type": "city"},
+            {"name": "country", "type": "country"}]},
+        {"name": "carrier", "group": "Reference", "rows_weight": 0.0005, "columns": [
+            {"name": "carrier_id", "type": "id", "prefix": "CAR-", "width": 3},
+            {"name": "carrier_name", "type": "company"},
+            _cat("mode", ["Road", "Air", "Sea", "Rail"], weights=[5, 2, 2, 1])]},
+        {"name": "sku", "group": "Master data", "rows_weight": 0.05, "columns": [
+            {"name": "sku_id", "type": "id", "prefix": "SKU-", "width": 6},
+            {"name": "sku_code", "type": "code", "pattern": "??-#####"},
+            {"name": "description", "type": "text", "words": 4},
+            {"name": "unit_weight_kg", "type": "decimal", "min": 0.1, "max": 200, "skew": 2.5}]},
+        {"name": "consignor", "group": "Master data", "rows_weight": 0.04, "columns": [
+            {"name": "consignor_id", "type": "id", "prefix": "CSG-", "width": 6},
+            {"name": "company_name", "type": "company"},
+            {"name": "city", "type": "city"},
+            {"name": "country", "type": "country"}]},
+        {"name": "shipment", "group": "Transactions", "rows_weight": 0.4, "columns": [
+            {"name": "shipment_id", "type": "id", "prefix": "SHP-", "width": 8},
+            {"name": "consignor_id", "type": "fk", "ref": "consignor", "skew": True},
+            {"name": "origin_wh_id", "type": "fk", "ref": "warehouse"},
+            {"name": "dest_wh_id", "type": "fk", "ref": "warehouse"},
+            {"name": "carrier_id", "type": "fk", "ref": "carrier"},
+            {"name": "shipped_at", "type": "datetime", "start": "2022-01-01", "end": "2025-09-01"},
+            _cat("status", ["In transit", "Delivered", "Exception", "Customs"], weights=[3, 6, 1, 1])]},
+        {"name": "shipment_line", "group": "Transactions", "rows_weight": 1.0, "columns": [
+            {"name": "line_id", "type": "id", "prefix": "SL-", "width": 9},
+            {"name": "shipment_id", "type": "fk", "ref": "shipment"},
+            {"name": "sku_id", "type": "fk", "ref": "sku", "skew": True},
+            {"name": "quantity", "type": "int", "min": 1, "max": 500},
+            {"name": "line_weight_kg", "type": "derived", "expr": "quantity * 1", "decimals": 1}]},
+        {"name": "inventory_balance", "group": "Transactions", "rows_weight": 0.3, "columns": [
+            {"name": "balance_id", "type": "id", "prefix": "INV-", "width": 8},
+            {"name": "warehouse_id", "type": "fk", "ref": "warehouse"},
+            {"name": "sku_id", "type": "fk", "ref": "sku"},
+            {"name": "on_hand", "type": "int", "min": 0, "max": 20000},
+            {"name": "as_of", "type": "date", "start": "2023-01-01", "end": "2025-09-01"}]},
+        {"name": "route", "group": "Master data", "rows_weight": 0.01, "columns": [
+            {"name": "route_id", "type": "id", "prefix": "RT-", "width": 5},
+            {"name": "origin_wh_id", "type": "fk", "ref": "warehouse"},
+            {"name": "dest_wh_id", "type": "fk", "ref": "warehouse"},
+            {"name": "transit_hours", "type": "int", "min": 4, "max": 240}]},
+        {"name": "vehicle", "group": "Master data", "rows_weight": 0.008, "columns": [
+            {"name": "vehicle_id", "type": "id", "prefix": "VEH-", "width": 5},
+            {"name": "carrier_id", "type": "fk", "ref": "carrier"},
+            {"name": "plate", "type": "code", "pattern": "??-####-?"},
+            {"name": "capacity_kg", "type": "int", "min": 500, "max": 25000}]},
+        {"name": "stop_event", "group": "Transactions", "rows_weight": 0.6, "columns": [
+            {"name": "stop_id", "type": "id", "prefix": "STP-", "width": 8},
+            {"name": "shipment_id", "type": "fk", "ref": "shipment"},
+            {"name": "warehouse_id", "type": "fk", "ref": "warehouse"},
+            {"name": "arrived_at", "type": "datetime", "start": "2022-01-01", "end": "2025-09-01"},
+            _cat("stop_type", ["Pickup", "Drop", "Hub"], weights=[3, 3, 2])]},
+        {"name": "damage_report", "group": "Transactions", "rows_weight": 0.04, "columns": [
+            {"name": "report_id", "type": "id", "prefix": "DMG-", "width": 7},
+            {"name": "shipment_id", "type": "fk", "ref": "shipment"},
+            _cat("severity", ["Minor", "Major", "Total loss"], weights=[6, 3, 1]),
+            {"name": "reported_on", "type": "date", "start": "2022-01-01", "end": "2025-09-01"}]},
+        {"name": "driver", "group": "Master data", "rows_weight": 0.01, "columns": [
+            {"name": "driver_id", "type": "id", "prefix": "DRV-", "width": 5},
+            {"name": "full_name", "type": "name"},
+            {"name": "carrier_id", "type": "fk", "ref": "carrier"},
+            {"name": "license_expires", "type": "date", "start": "2024-01-01", "end": "2030-12-31"}]},
+    ]
+
+
+def _pack_telecom() -> list[dict]:
+    return [
+        {"name": "plan", "group": "Reference", "rows_weight": 0.0005, "columns": [
+            {"name": "plan_id", "type": "id", "prefix": "PLN-", "width": 3},
+            {"name": "plan_name", "type": "text", "words": 2},
+            {"name": "monthly_fee", "type": "decimal", "min": 5, "max": 120, "skew": 2},
+            {"name": "data_gb", "type": "int", "min": 1, "max": 500}]},
+        {"name": "cell_tower", "group": "Reference", "rows_weight": 0.005, "columns": [
+            {"name": "tower_id", "type": "id", "prefix": "TWR-", "width": 5},
+            {"name": "city", "type": "city"},
+            {"name": "country", "type": "country"},
+            _cat("tech", ["4G", "5G", "LTE"], weights=[4, 3, 3])]},
+        {"name": "subscriber", "group": "Master data", "rows_weight": 0.12, "columns": [
+            {"name": "subscriber_id", "type": "id", "prefix": "SUB-", "width": 7},
+            {"name": "full_name", "type": "name"},
+            {"name": "email", "type": "email", "null_rate": 0.05},
+            {"name": "msisdn", "type": "code", "pattern": "+###########"},
+            {"name": "plan_id", "type": "fk", "ref": "plan"},
+            {"name": "activated_on", "type": "date", "start": "2015-01-01", "end": "2025-08-01"},
+            {"name": "is_active", "type": "bool", "p_true": 0.88}]},
+        {"name": "device", "group": "Master data", "rows_weight": 0.1, "columns": [
+            {"name": "device_id", "type": "id", "prefix": "DEV-", "width": 7},
+            {"name": "subscriber_id", "type": "fk", "ref": "subscriber"},
+            {"name": "imei", "type": "code", "pattern": "###############"},
+            _cat("os", ["Android", "iOS", "Other"], weights=[6, 3, 1]),
+            {"name": "registered_on", "type": "date", "start": "2016-01-01", "end": "2025-08-01"}]},
+        {"name": "usage_record", "group": "Transactions", "rows_weight": 1.0, "columns": [
+            {"name": "usage_id", "type": "id", "prefix": "USG-", "width": 10},
+            {"name": "subscriber_id", "type": "fk", "ref": "subscriber", "skew": True},
+            {"name": "tower_id", "type": "fk", "ref": "cell_tower"},
+            {"name": "started_at", "type": "datetime", "start": "2023-01-01", "end": "2025-09-01"},
+            {"name": "data_mb", "type": "decimal", "min": 0.1, "max": 5000, "skew": 3},
+            _cat("usage_type", ["Data", "Voice", "SMS"], weights=[8, 2, 1])]},
+        {"name": "invoice", "group": "Transactions", "rows_weight": 0.35, "columns": [
+            {"name": "invoice_id", "type": "id", "prefix": "INV-", "width": 8},
+            {"name": "subscriber_id", "type": "fk", "ref": "subscriber"},
+            {"name": "period_start", "type": "date", "start": "2022-01-01", "end": "2025-08-01"},
+            {"name": "amount_due", "type": "decimal", "min": 5, "max": 400, "skew": 2},
+            _cat("status", ["Paid", "Open", "Overdue"], weights=[8, 2, 1])]},
+        {"name": "payment", "group": "Transactions", "rows_weight": 0.3, "columns": [
+            {"name": "payment_id", "type": "id", "prefix": "PAY-", "width": 8},
+            {"name": "invoice_id", "type": "fk", "ref": "invoice"},
+            {"name": "paid_at", "type": "datetime", "start": "2022-01-01", "end": "2025-09-01"},
+            {"name": "amount", "type": "decimal", "min": 5, "max": 400, "skew": 2}]},
+        {"name": "support_ticket", "group": "Transactions", "rows_weight": 0.08, "columns": [
+            {"name": "ticket_id", "type": "id", "prefix": "TKT-", "width": 8},
+            {"name": "subscriber_id", "type": "fk", "ref": "subscriber"},
+            _cat("topic", ["Billing", "Network", "Device", "Plan change"], weights=[3, 4, 2, 2]),
+            {"name": "opened_at", "type": "datetime", "start": "2022-01-01", "end": "2025-09-01"},
+            _cat("status", ["Open", "Resolved", "Escalated"], weights=[2, 6, 1])]},
+        {"name": "roaming_partner", "group": "Reference", "rows_weight": 0.0008, "columns": [
+            {"name": "partner_id", "type": "id", "prefix": "ROM-", "width": 3},
+            {"name": "partner_name", "type": "company"},
+            {"name": "country", "type": "country"}]},
+        {"name": "roaming_session", "group": "Transactions", "rows_weight": 0.15, "columns": [
+            {"name": "session_id", "type": "id", "prefix": "RS-", "width": 8},
+            {"name": "subscriber_id", "type": "fk", "ref": "subscriber"},
+            {"name": "partner_id", "type": "fk", "ref": "roaming_partner"},
+            {"name": "started_at", "type": "datetime", "start": "2023-01-01", "end": "2025-09-01"},
+            {"name": "data_mb", "type": "decimal", "min": 1, "max": 2000, "skew": 2.5}]},
+        {"name": "promo", "group": "Reference", "rows_weight": 0.0006, "columns": [
+            {"name": "promo_id", "type": "id", "prefix": "PRM-", "width": 3},
+            {"name": "promo_name", "type": "text", "words": 3},
+            {"name": "discount_pct", "type": "decimal", "min": 5, "max": 50, "decimals": 0}]},
+        {"name": "promo_redemption", "group": "Transactions", "rows_weight": 0.1, "columns": [
+            {"name": "redemption_id", "type": "id", "prefix": "RED-", "width": 8},
+            {"name": "promo_id", "type": "fk", "ref": "promo"},
+            {"name": "subscriber_id", "type": "fk", "ref": "subscriber"},
+            {"name": "redeemed_at", "type": "datetime", "start": "2022-01-01", "end": "2025-09-01"}]},
+    ]
+
+
+def _pack_education() -> list[dict]:
+    return [
+        {"name": "campus", "group": "Reference", "rows_weight": 0.0004, "columns": [
+            {"name": "campus_id", "type": "id", "prefix": "CAM-", "width": 3},
+            {"name": "campus_name", "type": "text", "words": 2},
+            {"name": "city", "type": "city"},
+            {"name": "country", "type": "country"}]},
+        {"name": "department", "group": "Reference", "rows_weight": 0.001, "columns": [
+            {"name": "department_id", "type": "id", "prefix": "DEP-", "width": 3},
+            _cat("department_name", ["Computer Science", "Biology", "Economics", "History", "Engineering", "Arts"]),
+            {"name": "campus_id", "type": "fk", "ref": "campus"}]},
+        {"name": "instructor", "group": "Master data", "rows_weight": 0.015, "columns": [
+            {"name": "instructor_id", "type": "id", "prefix": "INS-", "width": 5},
+            {"name": "full_name", "type": "name"},
+            {"name": "email", "type": "email"},
+            {"name": "department_id", "type": "fk", "ref": "department"},
+            {"name": "hired_on", "type": "date", "start": "2005-01-01", "end": "2025-05-01"}]},
+        {"name": "student", "group": "Master data", "rows_weight": 0.12, "columns": [
+            {"name": "student_id", "type": "id", "prefix": "STU-", "width": 7},
+            {"name": "full_name", "type": "name"},
+            {"name": "email", "type": "email"},
+            {"name": "campus_id", "type": "fk", "ref": "campus"},
+            {"name": "enrolled_on", "type": "date", "start": "2016-01-01", "end": "2025-08-01"},
+            _cat("status", ["Active", "Leave", "Graduated", "Withdrawn"], weights=[8, 1, 3, 1])]},
+        {"name": "course", "group": "Master data", "rows_weight": 0.04, "columns": [
+            {"name": "course_id", "type": "id", "prefix": "CRS-", "width": 5},
+            {"name": "course_code", "type": "code", "pattern": "???-###"},
+            {"name": "title", "type": "text", "words": 4},
+            {"name": "department_id", "type": "fk", "ref": "department"},
+            {"name": "credits", "type": "int", "min": 1, "max": 6}]},
+        {"name": "section", "group": "Master data", "rows_weight": 0.08, "columns": [
+            {"name": "section_id", "type": "id", "prefix": "SEC-", "width": 6},
+            {"name": "course_id", "type": "fk", "ref": "course"},
+            {"name": "instructor_id", "type": "fk", "ref": "instructor"},
+            _cat("term", ["Fall", "Spring", "Summer"], weights=[4, 4, 2]),
+            {"name": "year", "type": "int", "min": 2019, "max": 2025}]},
+        {"name": "enrollment", "group": "Transactions", "rows_weight": 1.0, "columns": [
+            {"name": "enrollment_id", "type": "id", "prefix": "ENR-", "width": 9},
+            {"name": "section_id", "type": "fk", "ref": "section", "skew": True},
+            {"name": "student_id", "type": "fk", "ref": "student", "skew": True},
+            {"name": "enrolled_at", "type": "datetime", "start": "2019-01-01", "end": "2025-08-01"},
+            _cat("grade", ["A", "B", "C", "D", "F", "W"], weights=[4, 4, 3, 1, 0.5, 1])]},
+        {"name": "assignment", "group": "Transactions", "rows_weight": 0.5, "columns": [
+            {"name": "assignment_id", "type": "id", "prefix": "ASG-", "width": 8},
+            {"name": "section_id", "type": "fk", "ref": "section"},
+            {"name": "title", "type": "text", "words": 3},
+            {"name": "due_on", "type": "date", "start": "2019-02-01", "end": "2025-12-01"},
+            {"name": "max_score", "type": "int", "min": 10, "max": 100}]},
+        {"name": "submission", "group": "Transactions", "rows_weight": 0.8, "columns": [
+            {"name": "submission_id", "type": "id", "prefix": "SUB-", "width": 9},
+            {"name": "assignment_id", "type": "fk", "ref": "assignment"},
+            {"name": "student_id", "type": "fk", "ref": "student"},
+            {"name": "submitted_at", "type": "datetime", "start": "2019-02-01", "end": "2025-12-01"},
+            {"name": "score", "type": "decimal", "min": 0, "max": 100, "decimals": 1}]},
+        {"name": "tuition_invoice", "group": "Transactions", "rows_weight": 0.2, "columns": [
+            {"name": "invoice_id", "type": "id", "prefix": "TIN-", "width": 8},
+            {"name": "student_id", "type": "fk", "ref": "student"},
+            {"name": "amount", "type": "decimal", "min": 500, "max": 40000, "skew": 2},
+            {"name": "due_on", "type": "date", "start": "2019-01-01", "end": "2025-12-01"},
+            _cat("status", ["Paid", "Open", "Overdue"], weights=[7, 2, 1])]},
+        {"name": "scholarship", "group": "Reference", "rows_weight": 0.0008, "columns": [
+            {"name": "scholarship_id", "type": "id", "prefix": "SCH-", "width": 4},
+            {"name": "name", "type": "text", "words": 3},
+            {"name": "amount", "type": "decimal", "min": 500, "max": 25000, "skew": 2}]},
+        {"name": "scholarship_award", "group": "Transactions", "rows_weight": 0.06, "columns": [
+            {"name": "award_id", "type": "id", "prefix": "AWD-", "width": 7},
+            {"name": "scholarship_id", "type": "fk", "ref": "scholarship"},
+            {"name": "student_id", "type": "fk", "ref": "student"},
+            {"name": "awarded_on", "type": "date", "start": "2018-01-01", "end": "2025-08-01"}]},
+    ]
+
+
+_DOMAIN_PACKS = {
+    "retail": _pack_retail,
+    "pharma": _pack_pharma,
+    "airline": _pack_airline,
+    "banking": _pack_banking,
+    "healthcare": _pack_healthcare,
+    "logistics": _pack_logistics,
+    "telecom": _pack_telecom,
+    "education": _pack_education,
+}
+
+
+def builtin_blueprint(domain: str, tables: int = 12) -> dict:
+    """Industry-specific offline design when AI is unavailable.
+
+    Table names follow the domain (pharma → trial/patient, airline → flight_leg,
+    …) instead of always emitting retail customer/product tables.
+    """
+    d = domain.strip()[:80] or "business"
+    pack_key = _domain_pack(d)
+    all_tables = list(_DOMAIN_PACKS[pack_key]())
     keep = all_tables[:max(4, min(int(tables), len(all_tables)))]
-    return normalise_blueprint({"domain": d, "tables": keep,
-                                "description": f"A general business model standing in for {d}."})
+    return normalise_blueprint({
+        "domain": d,
+        "tables": keep,
+        "description": (
+            f"Built-in {pack_key} data model for {d} "
+            f"({len(keep)} tables; use AI for a fully custom design)."
+        ),
+    })
 
 
 # ================================================================ the data
@@ -1024,10 +1599,10 @@ def main(argv=None, input_fn=input, env=None, ai_factory=None, ai_available=None
         di = [d[0] for d in DETAILS].index(args.detail)
     elif interactive:
         di = _ask_choice(ask, say, "How detailed should the model be?",
-                         [f"{d[1]:<15} about {d[2]} tables" for d in DETAILS], default=2)
+                         [f"{d[1]:<15} about {d[2]} tables" for d in DETAILS], default=1)
     else:
         di = 1
-    # 3. size
+    # 3. size — default Tiny/Small so demos stay light; use --scale for bigger runs
     if args.rows:
         largest, size_label = max(1, args.rows), f"{max(1, args.rows):,} rows in the largest table"
     elif args.scale:
@@ -1035,10 +1610,10 @@ def main(argv=None, input_fn=input, env=None, ai_factory=None, ai_available=None
         largest, size_label = s[2], f"{s[1]} ({s[2]:,} rows in the largest table)"
     elif interactive:
         si = _ask_choice(ask, say, "How much data do you want?  (rows in the biggest table; the rest follow)",
-                         [f"{s[1]:<15} {s[2]:>12,} rows" for s in SCALES], default=2)
+                         [f"{s[1]:<15} {s[2]:>12,} rows" for s in SCALES], default=0)
         largest, size_label = SCALES[si][2], f"{SCALES[si][1]} ({SCALES[si][2]:,} rows in the largest table)"
     else:
-        largest, size_label = SCALES[1][2], f"Small ({SCALES[1][2]:,} rows in the largest table)"
+        largest, size_label = SCALES[0][2], f"Tiny demo ({SCALES[0][2]:,} rows in the largest table)"
     # 4. format
     if args.format:
         fmt = args.format
@@ -1104,10 +1679,11 @@ def main(argv=None, input_fn=input, env=None, ai_factory=None, ai_available=None
             say(f"\nThe AI design failed ({exc}).\nUsing the built-in design instead.")
             bp = builtin_blueprint(domain, DETAILS[di][2])
     else:
+        pack = _domain_pack(domain)
         if ai_available is False or args.no_ai:
-            say("No AI is used: using the built-in general business design.")
+            say(f"No AI is used: using the built-in {pack} design for this domain.")
         else:
-            say("No AI is configured: using the built-in general business design.")
+            say(f"No AI is configured: using the built-in {pack} design for this domain.")
         bp = builtin_blueprint(domain, DETAILS[di][2])
     bp["domain"] = domain
 

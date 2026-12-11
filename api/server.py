@@ -31,7 +31,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -708,10 +708,10 @@ def create_app(graph_path: str | Path | None = None,
     agent_routes.register(app, platform, _error)
     from api import knowledge_routes
     knowledge_routes.register(app, platform, _error)
-    from api import action_routes
-    action_routes.register(app, platform, _error)
     from api import lifecycle_routes
     lifecycle_routes.register(app, platform, _error)
+    from api import platform_routes
+    platform_routes.register(app, platform, _error)
     from backend.app.api.v2 import register as register_chat_v2
     register_chat_v2(app, platform)
 
@@ -863,6 +863,31 @@ def create_app(graph_path: str | Path | None = None,
         except Exception as exc:                  # noqa: BLE001
             logger.exception("source add failed")
             raise _error(500, type(exc).__name__, str(exc)) from exc
+
+    @app.post("/api/sources/upload")
+    async def upload_source(file: UploadFile = File(...)):
+        """Browser drop: stream under data/uploads; return a path for onto/build.
+
+        Streams to disk (no full-file buffer). Files over the upload cap are
+        rejected early — paste a local path for multi-GB sources instead.
+        """
+        from api import upload as upload_mod
+        raw_name = file.filename or "upload"
+        try:
+            saved = await upload_mod.save_upload_async(ROOT, raw_name, file)
+        except upload_mod.UploadError as exc:
+            raise _error(400, "UploadError", str(exc)) from exc
+        except PermissionError as exc:
+            raise _error(403, "Forbidden", str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("source upload failed")
+            raise _error(500, type(exc).__name__, str(exc)) from exc
+        return {
+            "path": saved["path"],
+            "name": saved["name"],
+            "suffix": saved["suffix"],
+            "bytes": saved["bytes"],
+        }
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str, request: Request):

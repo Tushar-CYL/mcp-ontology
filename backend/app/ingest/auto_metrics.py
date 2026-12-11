@@ -20,7 +20,8 @@ import re
 from backend.app.db.engine import connect
 from backend.app.ingest.source_loader import schema_name
 
-_SAMPLE = 2000
+_SAMPLE = 800
+_MAX_NUMERIC_METRICS = 8  # total+avg pairs capped per table (wide tables explode otherwise)
 _DIM_PREFERRED = ("status", "type", "category", "segment", "disposition", "result",
                   "outcome", "region", "country", "channel", "tier", "sex", "phase",
                   "severity", "role", "form", "loyalty_tier", "store_type")
@@ -41,6 +42,46 @@ def _profile(con, schema: str, table: str, column: str) -> tuple[bool, int]:
     total = int(r["total"] or 0)
     is_numeric = total > 0 and int(r["num"] or 0) / total >= 0.9
     return is_numeric, int(r["distinct"] or 0)
+
+
+def _profile_table(con, schema: str, table: str, columns: list[str]) -> list[dict]:
+    """Profile every column from one small sample (not N full-column scans)."""
+    if not columns:
+        return []
+    try:
+        safe_cols = ", ".join(f'"{c}"' for c in columns)
+        sample = con.execute(
+            f'SELECT {safe_cols} FROM "{schema}"."{table}" LIMIT {_SAMPLE}'
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        out = []
+        for c in columns:
+            is_num, distinct = _profile(con, schema, table, c)
+            out.append({"column": c, "is_numeric": is_num, "distinct": distinct})
+        return out
+
+    profiles = []
+    for i, col in enumerate(columns):
+        vals = []
+        for row in sample:
+            if isinstance(row, dict):
+                v = row.get(col)
+            else:
+                v = row[i] if i < len(row) else None
+            if v is None or v == "":
+                continue
+            vals.append(str(v))
+        total = len(vals)
+        if not total:
+            profiles.append({"column": col, "is_numeric": False, "distinct": 0})
+            continue
+        num = sum(1 for v in vals if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", v))
+        profiles.append({
+            "column": col,
+            "is_numeric": (num / total) >= 0.9,
+            "distinct": len(set(vals)),
+        })
+    return profiles
 
 
 def _best_dimension(profiles: list[dict]) -> str | None:
@@ -104,10 +145,7 @@ def build_metrics(source: str) -> dict:
             raise ValueError(f"source {source!r} has no loaded tables")
 
         for table, columns in tables.items():
-            profiles = []
-            for col in columns:
-                is_num, distinct = _profile(con, schema, table, col)
-                profiles.append({"column": col, "is_numeric": is_num, "distinct": distinct})
+            profiles = _profile_table(con, schema, table, columns)
             dim = _best_dimension(profiles)
             dim2 = _second_dimension(profiles, dim)
 
@@ -116,18 +154,28 @@ def build_metrics(source: str) -> dict:
                     f'SELECT count(*)::bigint AS value FROM "{schema}"."{table}"',
                     dim, f"count of {table} records", dim2)
             made += 1
-            for p in profiles:
-                if p["is_numeric"] and not p["column"].endswith("_id"):
-                    col = p["column"]
-                    _insert(con, source, f"{source}_{table}_{col}_total",
-                            f"Total {_title(col)}",
-                            f'SELECT {_numeric_expr("sum", col)}::numeric AS value FROM "{schema}"."{table}"',
-                            dim, f"the sum of {col} in {table}", dim2)
-                    _insert(con, source, f"{source}_{table}_{col}_avg",
-                            f"Average {_title(col)}",
-                            f'SELECT {_numeric_expr("avg", col)}::numeric AS value FROM "{schema}"."{table}"',
-                            dim, f"the average of {col} in {table}", dim2)
-                    made += 2
+            numeric = [p for p in profiles
+                       if p["is_numeric"] and not p["column"].endswith("_id")]
+            # Prefer amount/qty-like names, then keep a short list for chat/reports.
+            def _num_rank(p: dict) -> int:
+                low = p["column"].lower()
+                for i, token in enumerate(("amount", "total", "sales", "qty", "quantity",
+                                           "price", "cost", "value", "count", "units")):
+                    if token in low:
+                        return i
+                return 50
+            numeric.sort(key=_num_rank)
+            for p in numeric[:_MAX_NUMERIC_METRICS]:
+                col = p["column"]
+                _insert(con, source, f"{source}_{table}_{col}_total",
+                        f"Total {_title(col)}",
+                        f'SELECT {_numeric_expr("sum", col)}::numeric AS value FROM "{schema}"."{table}"',
+                        dim, f"the sum of {col} in {table}", dim2)
+                _insert(con, source, f"{source}_{table}_{col}_avg",
+                        f"Average {_title(col)}",
+                        f'SELECT {_numeric_expr("avg", col)}::numeric AS value FROM "{schema}"."{table}"',
+                        dim, f"the average of {col} in {table}", dim2)
+                made += 2
         con.commit()
     return {"source": source, "metrics": made}
 
@@ -159,10 +207,7 @@ def backfill_dimensions(ontology: str) -> int:
                     "SELECT column_name FROM information_schema.columns "
                     "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
                     [schema, table]).fetchall()]
-                profiles = []
-                for col in cols:
-                    is_num, distinct = _profile(con, schema, table, col)
-                    profiles.append({"column": col, "is_numeric": is_num, "distinct": distinct})
+                profiles = _profile_table(con, schema, table, cols)
                 d1 = _best_dimension(profiles)
                 cache[ref] = (d1, _second_dimension(profiles, d1))
             d1, d2 = cache[ref]

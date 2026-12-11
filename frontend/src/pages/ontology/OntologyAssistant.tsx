@@ -15,7 +15,7 @@ function suggestions(view: OntoView): string[] {
   return out.filter((t, i, a) => a.indexOf(t) === i).slice(0, 6)
 }
 
-/** Right-side Ontology assistant (shared LayerAskAssistant). */
+/** Ontology ask panel body (opened from the Ask FAB / drawer). */
 export function OntologyAssistant({ view, seedQuestion, onSeedConsumed }: {
   view: OntoView
   seedQuestion?: string | null

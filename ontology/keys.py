@@ -129,14 +129,43 @@ def pick_key(table: Table) -> str | None:
     return sorted(cands, key=rank)[0]
 
 
-def profile_sql(table: str, columns: list[str], ref: str) -> str:
-    """One query that counts rows, distincts and nulls for every column.
+# Cap how many columns we DISTINCT-count in one pass. Wide 13GB tables with
+# 100+ columns otherwise thrash; id-like names are kept first for key finding.
+MAX_PROFILE_COLUMNS = 48
+# Profile at most this many rows. Full-table DISTINCT on multi-GB sources is
+# what made Connect / ontology build feel stuck.
+PROFILE_ROW_CAP = 50_000
 
-    One pass, not one per column: on a million-row file the difference is
-    seconds against minutes, and this runs on every connect.
+
+def profile_columns(columns: list[str]) -> list[str]:
+    """Prefer identifier-looking columns, then the rest, up to the cap."""
+    if len(columns) <= MAX_PROFILE_COLUMNS:
+        return list(columns)
+    ids = [c for c in columns if _looks_like_id(c)]
+    rest = [c for c in columns if c not in ids]
+    keep = ids + rest
+    return keep[:MAX_PROFILE_COLUMNS]
+
+
+def profile_sql(table: str, columns: list[str], ref: str,
+                row_cap: int | None = PROFILE_ROW_CAP) -> str:
+    """One query that counts rows, distincts and nulls for the chosen columns.
+
+    One pass, not one per column. On huge files we read a capped sample so
+    Connect stays responsive (keys are still inferred from id-like columns).
     """
+    cols = profile_columns(columns)
     parts = ["count(*) AS __rows"]
-    for i, c in enumerate(columns):
-        parts.append(f'count(DISTINCT "{c}") AS d{i}')
-        parts.append(f'count("{c}") AS n{i}')
-    return f"SELECT {', '.join(parts)} FROM {ref}"
+    for i, c in enumerate(cols):
+        safe = c.replace('"', '""')
+        parts.append(f'count(DISTINCT "{safe}") AS d{i}')
+        parts.append(f'count("{safe}") AS n{i}')
+    source = ref
+    if row_cap and row_cap > 0:
+        source = f"(SELECT * FROM {ref} LIMIT {int(row_cap)})"
+    return f"SELECT {', '.join(parts)} FROM {source}"
+
+
+def profiled_column_list(columns: list[str]) -> list[str]:
+    """Same order as profile_sql uses — callers map stats by this list."""
+    return profile_columns(columns)

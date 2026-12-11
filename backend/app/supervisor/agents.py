@@ -436,7 +436,7 @@ def _explain_pack(ontology: dict, graph: dict, role: str) -> tuple[str, list[dic
 
     sections = [
         {
-            "title": "Direct answer",
+            "title": "Answer",
             "summary": meaning,
             "bullets": [
                 f"{name} is a published concept.",
@@ -500,7 +500,7 @@ def _metric_pack(card: dict) -> tuple[str, list[dict]]:
         )
     sections = [
         {
-            "title": "Direct answer",
+            "title": "Answer",
             "summary": lead,
             "bullets": [desc],
         },

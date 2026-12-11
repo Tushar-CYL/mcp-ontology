@@ -517,7 +517,7 @@ def _preserve_lines(text, limit: int = 1600) -> str:
 
 
 def _explain_sections(view: dict, targets: list[dict], verdict: str | None = None) -> dict:
-    """Catalogue cards: Direct answer → fields → links → evidence → next asks."""
+    """Catalogue cards: Answer → fields → links → evidence → next asks."""
     primary = targets[0]
     name = primary["name"]
     meaning = (primary.get("description") or "").strip() or "No definition published yet."
@@ -537,7 +537,7 @@ def _explain_sections(view: dict, targets: list[dict], verdict: str | None = Non
 
     sections = [
         {
-            "title": "Direct answer",
+            "title": "Answer",
             "summary": lead[:220],
             "bullets": [
                 f"Meaning: {meaning}",
@@ -620,7 +620,7 @@ def _answer_explain(view: dict, question: str, picked: dict, client=None) -> dic
         return {
             "explanation": "No matching terms in this ontology for that question.",
             "sections": [{
-                "title": "Direct answer",
+                "title": "Answer",
                 "summary": "Nothing matched.",
                 "bullets": ["Ask about a published term, or a count/total over its tables."],
             }],

@@ -137,6 +137,9 @@ export type FlowNodeData = {
  * Positions for the map, laid out by dagre: "many" things on the left, the
  * thing they belong to on the right, so every arrow reads left to right.
  * Things with no link are placed in a row underneath.
+ *
+ * Always uses this layered structure — including huge graphs. A circle was
+ * tried for dense graphs and became unreadable; keep the same map shape.
  */
 export function flowLayout(things: OntoThing[], links: OntoLink[]): {
   nodes: Array<{ id: string; x: number; y: number; data: FlowNodeData }>
@@ -155,7 +158,7 @@ export function flowLayout(things: OntoThing[], links: OntoLink[]): {
     if (!pair.labels.includes(label)) pair.labels.push(label)
     pairs.set(id, pair)
   }
-  let edges = [...pairs.entries()].map(([id, p]) => ({ id, source: p.source, target: p.target,
+  const edges = [...pairs.entries()].map(([id, p]) => ({ id, source: p.source, target: p.target,
     label: p.labels.length > 1 ? `${p.labels.length} relations` : p.labels[0], directed: true }))
   const linked = new Set(edges.flatMap((e) => [e.source, e.target]))
   const data = (t: OntoThing): FlowNodeData => ({
@@ -164,52 +167,51 @@ export function flowLayout(things: OntoThing[], links: OntoLink[]): {
     conflicts: conflictCount(t),
   })
 
-  // A dense graph (most things link to most others, both ways: a knowledge
-  // graph) cannot be read as a left-to-right flow. Put the things on a circle
-  // and draw one line per pair, both directions together.
-  if (linked.size > 3 && edges.length > linked.size * 1.5) {
-    const both = new Map<string, { source: string; target: string; count: number; labels: string[] }>()
-    for (const p of pairs.values()) {
-      const [a, b] = [p.source, p.target].sort()
-      const id = `${a}<->${b}`
-      const e = both.get(id) ?? { source: a, target: b, count: 0, labels: [] }
-      e.count += p.labels.length
-      e.labels.push(...p.labels.filter((x) => !e.labels.includes(x)))
-      both.set(id, e)
+  // One ranking edge per undirected pair so mutual A↔B links do not scramble
+  // layers. Prefer a "belongs to" direction when present.
+  const layoutEdges: Array<{ source: string; target: string }> = []
+  const seenPair = new Set<string>()
+  for (const e of edges) {
+    const key = [e.source, e.target].sort().join('\0')
+    if (seenPair.has(key)) continue
+    seenPair.add(key)
+    const reverse = edges.find((x) => x.source === e.target && x.target === e.source)
+    let pick = e
+    if (reverse) {
+      const eBelong = /belong/i.test(e.label)
+      const rBelong = /belong/i.test(reverse.label)
+      if (rBelong && !eBelong) pick = reverse
+      else if (eBelong === rBelong && e.source.localeCompare(e.target) > 0) pick = reverse
     }
-    edges = [...both.entries()].map(([id, e]) => ({ id, source: e.source, target: e.target,
-      label: e.count > 1 ? `${e.count} relations` : e.labels[0], directed: false }))
-    const ring = things.filter((t) => linked.has(t.name))
-    const r = Math.max(380, (ring.length * (NODE_W + 120)) / (2 * Math.PI))
-    const nodes = ring.map((t, i) => {
-      const angle = (2 * Math.PI * i) / ring.length - Math.PI / 2
-      return { id: t.name, x: Math.round(r + 1.15 * r * Math.cos(angle)), y: Math.round(r * 0.8
-        + r * 0.8 * Math.sin(angle)), data: data(t) }
-    })
-    things.filter((t) => !linked.has(t.name)).forEach((t, i) => {
-      nodes.push({ id: t.name, x: i * (NODE_W + 36), y: Math.round(r * 1.5) + NODE_H + 60, data: data(t) })
-    })
-    return { nodes, edges, dense: true }
+    layoutEdges.push({ source: pick.source, target: pick.target })
   }
 
+  const n = linked.size
   const g = new dagre.graphlib.Graph()
-  g.setGraph({ rankdir: 'LR', nodesep: 36, ranksep: 120, marginx: 20, marginy: 20 })
+  g.setGraph({
+    rankdir: 'LR',
+    nodesep: n > 40 ? 22 : n > 22 ? 28 : 36,
+    ranksep: n > 40 ? 88 : n > 22 ? 104 : 120,
+    marginx: 20,
+    marginy: 20,
+  })
   g.setDefaultEdgeLabel(() => ({}))
   for (const t of things) if (linked.has(t.name)) g.setNode(t.name, { width: NODE_W, height: NODE_H })
-  for (const e of edges) g.setEdge(e.source, e.target)
+  for (const e of layoutEdges) g.setEdge(e.source, e.target)
   dagre.layout(g)
   let maxY = 0
   const nodes: Array<{ id: string; x: number; y: number; data: FlowNodeData }> = []
   for (const t of things) {
     if (!linked.has(t.name)) continue
-    const n = g.node(t.name)
-    maxY = Math.max(maxY, n.y + NODE_H / 2)
-    nodes.push({ id: t.name, x: n.x - NODE_W / 2, y: n.y - NODE_H / 2, data: data(t) })
+    const node = g.node(t.name)
+    maxY = Math.max(maxY, node.y + NODE_H / 2)
+    nodes.push({ id: t.name, x: node.x - NODE_W / 2, y: node.y - NODE_H / 2, data: data(t) })
   }
   things.filter((t) => !linked.has(t.name)).forEach((t, i) => {
     nodes.push({ id: t.name, x: 20 + (i % 4) * (NODE_W + 36), y: (linked.size ? maxY + 60 : 20)
       + Math.floor(i / 4) * (NODE_H + 36), data: data(t) })
   })
+  // dense stays false so the map always uses the layered / smoothstep look.
   return { nodes, edges, dense: false }
 }
 

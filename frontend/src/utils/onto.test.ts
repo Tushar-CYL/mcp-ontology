@@ -104,16 +104,18 @@ describe('onto helpers', () => {
     expect(flowLayout(things, [verb('solves')]).edges[0].label).toBe('solves')
   })
 
-  it('puts a dense graph on a circle, one line per pair both ways', () => {
+  it('keeps a dense graph on the layered left-to-right map, not a circle', () => {
     const names = ['Method', 'Task', 'Metric', 'Material', 'Other']
     const things = names.map((n) => thing(n))
     const links: OntoLink[] = []
     for (const a of names) for (const b of names) if (a !== b) links.push({ ...link(a, b), key: `${a}${b}`, verb: 'uses' })
     const out = flowLayout(things, links)
-    expect(out.dense).toBe(true)
-    expect(out.edges).toHaveLength(10)                    // 5 things: 10 pairs, not 20 arrows
-    expect(out.edges.every((e) => !e.directed && e.label === '2 relations')).toBe(true)
-    expect(new Set(out.nodes.map((n) => `${n.x},${n.y}`)).size).toBe(5)
+    expect(out.dense).toBe(false)
+    expect(out.edges).toHaveLength(20) // directed pairs kept for drawing
+    expect(out.nodes).toHaveLength(5)
+    // Layered layout: not all on one ring — x positions should span ranks.
+    const xs = out.nodes.map((n) => n.x)
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(80)
   })
 
   it('says how long ago', () => {

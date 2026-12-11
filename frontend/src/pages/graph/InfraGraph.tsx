@@ -23,7 +23,7 @@ type SimLink = {
   label: string
 }
 
-const BG = '#0a0a0c'
+const BG = '#1d1d21'
 
 function asNode(n: string | SimNode, map: Map<string, SimNode>): SimNode | null {
   return typeof n === 'object' && n ? n : map.get(String(n)) ?? null
@@ -250,9 +250,13 @@ export function InfraGraph({ nodes, edges, colours, selected, topicFilter, onSel
           g.nodeColor(g.nodeColor())
           g.linkColor(g.linkColor())
         })
-        .cooldownTicks(200)
-        .warmupTicks(60)
+        .cooldownTicks(100)
+        .warmupTicks(40)
+        .d3AlphaDecay(0.08)
+        .d3VelocityDecay(0.4)
         .onEngineStop(() => {
+          // Freeze in place until the user drags a node.
+          try { g.d3AlphaTarget(0) } catch { /* noop */ }
           if (!fitted.current) {
             try { g.zoomToFit(900, 80) } catch { /* noop */ }
             fitted.current = true

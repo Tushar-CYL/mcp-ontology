@@ -367,6 +367,24 @@ def test_the_built_in_design_is_valid_for_any_domain_and_size():
             assert 4 <= len(bp["tables"]) <= max(n, 6)
 
 
+def test_built_in_packs_differ_by_domain():
+    """Pharma / airline / banking must not fall back to the same retail tables."""
+    retail = {t["name"] for t in gd.builtin_blueprint("retail grocery", 12)["tables"]}
+    pharma = {t["name"] for t in gd.builtin_blueprint("pharma clinical trials", 12)["tables"]}
+    airline = {t["name"] for t in gd.builtin_blueprint("airline operations", 12)["tables"]}
+    banking = {t["name"] for t in gd.builtin_blueprint("retail banking", 12)["tables"]}
+    assert "clinical_trial" in pharma or "patient" in pharma or "molecule" in pharma
+    assert "flight_leg" in airline or "aircraft" in airline or "booking" in airline
+    assert "account" in banking or "ledger_entry" in banking or "loan" in banking
+    assert "customer" in retail and "sales_order" in retail
+    assert pharma.isdisjoint({"sales_order", "order_line", "product"})
+    assert airline.isdisjoint({"sales_order", "order_line", "product"})
+    assert pharma != retail != airline
+    assert gd._domain_pack("pharma R&D") == "pharma"
+    assert gd._domain_pack("airline") == "airline"
+    assert gd._domain_pack("CPG retail") == "retail"
+
+
 def test_a_wild_ai_design_still_generates(tmp_path):
     wild = blueprint()
     wild["tables"][1]["columns"][4]["values"] = ["It's", "a \"quote\"", "back\\slash", "new\nline", "100%"]

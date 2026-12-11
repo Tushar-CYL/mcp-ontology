@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import {
-  Background, BaseEdge, Controls, EdgeLabelRenderer, Handle, MarkerType, MiniMap, Position,
+  Background, BaseEdge, Controls, EdgeLabelRenderer, Handle, MarkerType, Position,
   ReactFlow, useInternalNode, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -88,8 +88,8 @@ export function OntoMap({ view, selected, onOpen }: {
     }))
     const flowEdges: Edge[] = layout.edges.map((e) => ({
       id: e.id, source: e.source, target: e.target, label: e.label,
-      // A dense graph reads best as gentle curves; a flow as right angles.
-      type: layout.dense ? 'floating' : 'smoothstep',
+      // Same structured map for small and huge graphs: orthogonal flow edges.
+      type: 'smoothstep',
       ...(e.directed ? { markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 } } : {}),
       className: 'flow-edge', labelBgPadding: [6, 3] as [number, number], labelBgBorderRadius: 4,
     }))
@@ -106,24 +106,8 @@ export function OntoMap({ view, selected, onOpen }: {
         colorMode="dark"
         onNodeClick={(_, node) => { const k = keyOf.get(node.id); if (k) onOpen(k) }}>
         <Background gap={22} size={1} color="#3f3f46" />
-        <MiniMap
-          pannable
-          zoomable
-          className="onto-flow__minimap"
-          style={{ width: 148, height: 104 }}
-          bgColor="#09090b"
-          nodeColor={(n) => (n.selected ? '#ffe600' : '#52525b')}
-          nodeStrokeColor="#a1a1aa"
-          nodeStrokeWidth={1}
-          maskColor="rgba(9, 9, 11, 0.55)"
-        />
         <Controls showInteractive={false} className="onto-flow__controls" />
       </ReactFlow>
-      <p className="onto-flow__legend">
-        {dense ? 'Each line joins two things that are related; its label says how many relations. '
-          : 'Arrows point from the many side to the one side. '}
-        Drag to move, scroll to zoom, click a thing to open it.
-      </p>
     </div>
   )
 }

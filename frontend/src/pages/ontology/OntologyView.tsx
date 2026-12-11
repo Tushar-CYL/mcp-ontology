@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowRight, Check, ChevronLeft, CircleCheck, CircleDashed, Filter, KeyRound,
-  Link2, List, Lock, Pencil, Plus, Search, TriangleAlert, X,
+  Link2, List, Lock, MessageSquare, Pencil, Plus, Search, TriangleAlert, X,
 } from 'lucide-react'
 import { api, describeError } from '../../api/client'
 import type { OntoCheck, OntoField, OntoThing, OntoView as View } from '../../api/types'
@@ -14,25 +14,23 @@ import {
   CHECK, SET_BY, conflictCount, filterFields,
   formatCount, matchLabel, relatedThings, thingProof,
 } from '../../utils/onto'
-import { ActionsPanel } from './ActionsPanel'
 import { AskAboutButton, OntologyAssistant } from './OntologyAssistant'
 import { OntoMap } from './OntoMap'
 import { WhatDepends } from '../../components/WhatDepends'
-export type Tab = 'overview' | 'map' | 'actions'
+export type Tab = 'overview' | 'map'
 
 const CHECK_ICON: Record<OntoCheck, typeof CircleCheck> = {
   verified: CircleCheck, conflict: TriangleAlert, unchecked: CircleDashed,
 }
 
 /** The ontology: overview (things and fields), map, and how to use it. */
-export function OntologyView({ view, tab, onTab, onChange, preferredRepo,
+export function OntologyView({ view, tab, onTab, onChange,
   oid, others = [], onSwitch, onNew, onAll }: {
   view: View
   tab: Tab
   onTab: (tab: Tab) => void
   onChange: (next?: View) => void
   onDeleted: () => void
-  preferredRepo?: string | null
   oid?: string
   others?: Array<{ id: string; name: string }>
   onSwitch?: (id: string) => void
@@ -42,20 +40,21 @@ export function OntologyView({ view, tab, onTab, onChange, preferredRepo,
   const [selected, setSelected] = useState<string | null>(null)
   const [onlyConflicts, setOnlyConflicts] = useState(false)
   const [seedAsk, setSeedAsk] = useState<string | null>(null)
+  const [askOpen, setAskOpen] = useState(false)
   const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null)
   const [countHost, setCountHost] = useState<HTMLDivElement | null>(null)
   const showListTools = tab === 'overview' && !selected
 
-  /** Seed the right-side assistant — never opens a separate Ask tab. */
-  const openAsk = (question: string) => {
-    setSeedAsk(question)
+  /** Open the right-side ask drawer (same pattern as Context). */
+  const openAsk = (question?: string) => {
+    if (question) setSeedAsk(question)
+    setAskOpen(true)
   }
 
-  const locked = tab === 'overview' || tab === 'map' || tab === 'actions'
-  const showAssistant = tab === 'overview' || tab === 'map' || tab === 'actions'
-  // Overview / Map / Actions live in the Ontology side-nav — no duplicate top tabs.
+  const locked = tab === 'overview' || tab === 'map'
+  // Overview / Map live in the Ontology side-nav — no duplicate top tabs.
   return (
-    <div className={cx('onto', locked ? 'onto--locked' : 'onto--scroll', showAssistant && 'onto--with-ask')}>
+    <div className={cx('onto', locked ? 'onto--locked' : 'onto--scroll')}>
       <div className="onto-toolbar">
         {others.length > 1 && oid && onSwitch ? (
           <select className="input input--sm" value={oid} aria-label="Switch ontology"
@@ -79,7 +78,7 @@ export function OntologyView({ view, tab, onTab, onChange, preferredRepo,
         {onAll ? <Button variant="ghost" size="sm" icon={<List size={14} />} onClick={onAll}>All</Button> : null}
         {onNew ? <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={onNew}>New</Button> : null}
       </div>
-      <div className={cx('onto-shell', showAssistant && 'onto-shell--split')}>
+      <div className="onto-shell">
         <div className="onto-shell__main">
           {tab === 'overview' ? (
             <Explorer view={view} selected={selected} onSelect={setSelected}
@@ -94,20 +93,40 @@ export function OntologyView({ view, tab, onTab, onChange, preferredRepo,
                 onOpen={(key) => { setSelected(key); onTab('overview') }} />
             </div>
           ) : null}
-          {tab === 'actions' ? (
-            <div className="onto-fill onto-scroll">
-              <ActionsPanel oid={view.id} preferredRepo={preferredRepo ?? view.domain ?? null} />
-            </div>
-          ) : null}
         </div>
-        {showAssistant ? (
-          <OntologyAssistant
-            view={view}
-            seedQuestion={seedAsk}
-            onSeedConsumed={() => setSeedAsk(null)}
-          />
-        ) : null}
       </div>
+
+      <button
+        type="button"
+        className="cx-ask-fab"
+        aria-label="Open ask assistant"
+        aria-expanded={askOpen}
+        onClick={() => openAsk()}
+      >
+        <MessageSquare size={18} aria-hidden="true" />
+        <span>Ask</span>
+      </button>
+
+      {askOpen ? (
+        <div className="cx-ask-layer cx-ask-layer--right" role="presentation">
+          <button type="button" className="cx-ask-scrim" aria-label="Close ask" onClick={() => setAskOpen(false)} />
+          <aside className="cx-ask-drawer cx-ask-drawer--right" role="dialog" aria-modal="true" aria-label="Ask about ontology">
+            <header className="cx-ask-drawer__head">
+              <strong>Ask · Ontology</strong>
+              <button type="button" aria-label="Close" onClick={() => setAskOpen(false)}>
+                <X size={16} />
+              </button>
+            </header>
+            <div className="cx-ask-drawer__body">
+              <OntologyAssistant
+                view={view}
+                seedQuestion={seedAsk}
+                onSeedConsumed={() => setSeedAsk(null)}
+              />
+            </div>
+          </aside>
+        </div>
+      ) : null}
     </div>
   )
 }

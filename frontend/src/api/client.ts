@@ -5,6 +5,9 @@ import type {
   RefreshState,
   RepositoryDetail,
   RepositoryResponse,
+  Neo4jStatus,
+  Neo4jOpenResult,
+  SourceUploadResponse,
   OntoAgent,
   OntoAgentAnswer,
   OntoAgentBody,
@@ -21,12 +24,6 @@ import type {
   KnowledgeValidateReport,
   KnowledgeVersionInfo,
   KgValidateReport,
-  ActionApprovals,
-  ActionAuditEntry,
-  ActionIndustry,
-  ActionListing,
-  ActionOptions,
-  ActionResult,
   OntoGenerateDoc,
   OntoAlignment,
   OntoContextResult,
@@ -411,6 +408,79 @@ export const api = {
       timeoutMs: LONG_TIMEOUT_MS,
     }),
 
+  /**
+   * Browser file → streamed to data/uploads; use returned path in onto/build.
+   * Multi-GB files are refused here (and on the server) — paste a local path
+   * instead so Strata opens the file in place without copying it.
+   */
+  uploadSource: async (file: File, signal?: AbortSignal): Promise<SourceUploadResponse> => {
+    // Match api/upload.py MAX_UPLOAD_BYTES — fail before sending multi-GB bodies.
+    const MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+    if (typeof file.size === 'number' && file.size > MAX_UPLOAD_BYTES) {
+      const gb = (file.size / (1024 ** 3)).toFixed(1)
+      throw new ApiError(
+        `“${file.name}” is ${gb} GB — too large to upload through Browse. `
+        + 'Paste the full path in the box next to Browse (e.g. D:\\data\\shop.db) '
+        + 'so Strata opens the file in place without copying it.',
+        { status: 400, type: 'UploadError' },
+      )
+    }
+    const controller = new AbortController()
+    // Upload timeout scales with size (min 2 min, ~3 MB/s floor, capped at LONG).
+    const uploadTimeoutMs = Math.min(
+      LONG_TIMEOUT_MS,
+      Math.max(120_000, Math.ceil((file.size || 0) / (3 * 1024 * 1024)) * 1000),
+    )
+    const timer = setTimeout(() => controller.abort(), uploadTimeoutMs)
+    const forwardAbort = () => controller.abort(signal?.reason)
+    if (signal) {
+      if (signal.aborted) controller.abort(signal.reason)
+      else signal.addEventListener('abort', forwardAbort, { once: true })
+    }
+    const form = new FormData()
+    form.append('file', file, file.name)
+    const accountEmail = readSession()?.email?.trim().toLowerCase() || ''
+    try {
+      const response = await fetch(`${API_BASE}/sources/upload`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(accountEmail ? { 'x-strata-user': accountEmail } : {}),
+        },
+        body: form,
+        signal: controller.signal,
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+      const text = await response.text()
+      let payload: unknown
+      if (text.trim()) {
+        try { payload = JSON.parse(text) as unknown } catch { payload = text }
+      }
+      if (!response.ok) {
+        const error = normalizeApiError(response.status, payload)
+        if (response.status === 401) signIn()
+        throw error
+      }
+      return (payload ?? undefined) as SourceUploadResponse
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      if (signal?.aborted) throw error
+      if (controller.signal.aborted) {
+        throw new ApiError('The upload timed out or was cancelled.', {
+          status: 0, type: 'TimeoutError', cause: error,
+        })
+      }
+      throw new ApiError(
+        'Could not upload the file. Check that the API is running.',
+        { status: 0, type: 'NetworkError', cause: error },
+      )
+    } finally {
+      clearTimeout(timer)
+      if (signal) signal.removeEventListener('abort', forwardAbort)
+    }
+  },
+
   metrics: (source: string, signal?: AbortSignal) =>
     request<MetricsResponse>(`/metrics${queryString({ source })}`, { signal }),
 
@@ -668,7 +738,7 @@ export const api = {
       { signal, timeoutMs: 180_000 }),
 
   kgValidate: (oid: string, signal?: AbortSignal) =>
-    request<KgValidateReport>(`/kg/${encodeURIComponent(oid)}/validate`, { signal, timeoutMs: 180_000 }),
+    request<KgValidateReport>(`/kg/${encodeURIComponent(oid)}/validate`, { signal, timeoutMs: 300_000 }),
 
   ontoBuild: (body: OntoBuildRequest, signal?: AbortSignal) =>
     request<{ job_id: string; status: string }>('/onto/build', {
@@ -698,6 +768,22 @@ export const api = {
   repositoryBundleUrl: (oid: string, version?: number, graph = false) =>
     `${API_BASE}/repository/${encodeURIComponent(oid)}/bundle` +
     `?${new URLSearchParams({ ...(version ? { version: String(version) } : {}), graph_files: String(graph) })}`,
+
+  /* ---- open published ontology in Neo4j (no login form) ---------------- */
+  neo4jStatus: (signal?: AbortSignal) =>
+    request<Neo4jStatus>('/platforms/neo4j/status', { signal, timeoutMs: 15_000 }),
+  neo4jOpen: (body: {
+    ontology_id: string
+    version?: number
+    cap?: number
+    uri?: string
+    username?: string
+    password?: string
+    database?: string | null
+  }, signal?: AbortSignal) =>
+    request<Neo4jOpenResult>('/platforms/neo4j/open', {
+      method: 'POST', body, signal, timeoutMs: 600_000,
+    }),
 
   refreshState: (oid: string, signal?: AbortSignal) =>
     request<RefreshState>(`/onto/${encodeURIComponent(oid)}/refresh`, { signal }),
@@ -811,45 +897,10 @@ export const api = {
   ontoUse: (oid: string, signal?: AbortSignal) =>
     request<OntoUse>(`/onto/${encodeURIComponent(oid)}/use`, { signal }),
 
-  actionsList: (oid: string, industry: ActionIndustry, signal?: AbortSignal) =>
-    request<ActionListing>(
-      `/onto/${encodeURIComponent(oid)}/actions${queryString({ industry })}`, { signal }),
-
-  actionOptions: (oid: string, actionId: string, industry: ActionIndustry, signal?: AbortSignal) =>
-    request<ActionOptions>(
-      `/onto/${encodeURIComponent(oid)}/actions/${encodeURIComponent(actionId)}/options${queryString({ industry })}`,
-      { signal, timeoutMs: 60_000 }),
-
-  actionDryRun: (oid: string, actionId: string,
-    body: { record_id: string; person_id: string; industry: ActionIndustry }, signal?: AbortSignal) =>
-    request<ActionResult>(
-      `/onto/${encodeURIComponent(oid)}/actions/${encodeURIComponent(actionId)}/dry-run`,
-      { method: 'POST', body, signal, timeoutMs: 60_000 }),
-
-  actionRun: (oid: string, actionId: string,
-    body: { record_id: string; person_id: string; industry: ActionIndustry }, signal?: AbortSignal) =>
-    request<ActionResult>(
-      `/onto/${encodeURIComponent(oid)}/actions/${encodeURIComponent(actionId)}/run`,
-      { method: 'POST', body, signal, timeoutMs: 60_000 }),
-
-  actionApprovals: (oid: string, role?: string, personId?: string, signal?: AbortSignal) =>
-    request<ActionApprovals>(
-      `/onto/${encodeURIComponent(oid)}/approvals${queryString({ role, person_id: personId })}`,
-      { signal }),
-
-  actionDecide: (oid: string, approvalId: string,
-    body: { person_id: string; decision: 'approve' | 'reject'; note?: string }, signal?: AbortSignal) =>
-    request<Record<string, unknown>>(
-      `/onto/${encodeURIComponent(oid)}/approvals/${encodeURIComponent(approvalId)}/decide`,
-      { method: 'POST', body, signal }),
-
-  actionAudit: (oid: string, signal?: AbortSignal) =>
-    request<{ audit: ActionAuditEntry[] }>(
-      `/onto/${encodeURIComponent(oid)}/actions/audit`, { signal }),
-
   // ------------------------------------------------- knowledge graph tool
   kgOverview: (oid: string, signal?: AbortSignal) =>
-    request<KgOverview>(`/kg/${encodeURIComponent(oid)}/overview`, { signal, timeoutMs: 180_000 }),
+    // Large ontologies sample link health; still allow a few minutes on cold DuckDB.
+    request<KgOverview>(`/kg/${encodeURIComponent(oid)}/overview`, { signal, timeoutMs: 300_000 }),
 
   kgSearch: (oid: string, q: string, signal?: AbortSignal) =>
     request<KgSearch>(`/kg/${encodeURIComponent(oid)}/search${queryString({ q })}`, { signal }),
@@ -891,13 +942,13 @@ export const api = {
     request<LayerTrust>(`/trust/${encodeURIComponent(oid)}/${layer}`, { signal, timeoutMs: 120_000 }),
 
   kgGlobe: (oid: string, signal?: AbortSignal) =>
-    request<KgGlobe>(`/kg/${encodeURIComponent(oid)}/globe`, { signal, timeoutMs: 180_000 }),
+    request<KgGlobe>(`/kg/${encodeURIComponent(oid)}/globe`, { signal, timeoutMs: 300_000 }),
 
   kgExpand: (oid: string, set: string, key: string, signal?: AbortSignal) =>
     request<KgPicture>(`/kg/${encodeURIComponent(oid)}/expand${queryString({ set, key })}`, { signal }),
 
   semOverview: (oid: string, signal?: AbortSignal) =>
-    request<SemOverview>(`/sem/${encodeURIComponent(oid)}`, { signal, timeoutMs: 180_000 }),
+    request<SemOverview>(`/sem/${encodeURIComponent(oid)}`, { signal, timeoutMs: 300_000 }),
 
   semDetail: (oid: string, name: string, by?: string | null, signal?: AbortSignal) =>
     request<SemDetail>(`/sem/${encodeURIComponent(oid)}/metric/${encodeURIComponent(name)}${queryString({ by })}`, { signal }),
@@ -925,11 +976,11 @@ export const api = {
     request<SemDetail>(`/sem/${encodeURIComponent(oid)}/words`, { method: 'POST', body: { text }, timeoutMs: 120_000 }),
 
   ctxInsights: (oid: string, signal?: AbortSignal) =>
-    request<CtxInsights>(`/ctx/${encodeURIComponent(oid)}/insights`, { signal, timeoutMs: 120_000 }),
+    request<CtxInsights>(`/ctx/${encodeURIComponent(oid)}/insights`, { signal, timeoutMs: 300_000 }),
 
   /** Context graph: stories, events, tiers, memory, provenance around the map. */
   ctxGraph: (oid: string, signal?: AbortSignal) =>
-    request<CtxGraphOverview>(`/ctx/${encodeURIComponent(oid)}/graph`, { signal, timeoutMs: 120_000 }),
+    request<CtxGraphOverview>(`/ctx/${encodeURIComponent(oid)}/graph`, { signal, timeoutMs: 300_000 }),
 
   ctxBuild: (
     oid: string,

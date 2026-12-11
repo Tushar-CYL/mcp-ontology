@@ -19,7 +19,7 @@ import { OntologyView, type Tab } from './OntologyView'
 /**
  * The Ontology tool: connect data -> automatic ontology -> use it in Nexus,
  * Excel or any agent. `/tools/ontology/new` connects; `/tools/ontology/:oid`
- * shows one ontology (`?tab=map` / `?tab=actions`).
+ * shows one ontology (`?tab=map`).
  */
 export function SimpleOntology() {
   useDocumentTitle('Ontology')
@@ -44,12 +44,12 @@ export function SimpleOntology() {
     navigate('/tools/ontology', { replace: true })
   }
 
-  if (list.initialLoading && !list.data) return <div className="page"><LoadingState label="Loading" /></div>
-  if (list.error) return <div className="page"><ErrorState error={list.error} onRetry={list.reload} /></div>
+  if (list.initialLoading && !list.data) return <div className="page page--fill"><LoadingState label="Loading" /></div>
+  if (list.error) return <div className="page page--fill"><ErrorState error={list.error} onRetry={list.reload} /></div>
   if (!oid) {
-    if (known.length) return <div className="page"><LoadingState label="Opening your ontology" /></div>
+    if (known.length) return <div className="page page--fill"><LoadingState label="Opening your ontology" /></div>
     return (
-      <div className="page">
+      <div className="page page--fill">
         <PageHeader eyebrow="Ontology" title="Ontology" />
         <EmptyState icon={Layers} title="No ontology yet"
           description="Connect your data and Strata builds the first one: the business things, every field in plain words, and how they link."
@@ -76,21 +76,20 @@ export function SimpleOntology() {
 
   if (creating) {
     return (
-      <div className="page">
-        <PageHeader eyebrow="Ontology" title="New ontology"
-          description="Give it any data, plus any metadata you already have. It finds the business things, explains every field in plain words and proves how they link."
-          actions={known.length ? (
-            <Button variant="ghost" icon={<ArrowLeft size={15} />} onClick={() => navigate(-1)}>Back</Button>) : null} />
-        <Connect ai={list.data?.ai} onBuilt={(id) => navigate(`/tools/ontology/${encodeURIComponent(id)}`)} />
+      <div className="page page--onto-new">
+        {known.length ? (
+          <div className="onto-new__back">
+            <Button variant="ghost" icon={<ArrowLeft size={15} />} onClick={() => navigate(-1)}>Back</Button>
+          </div>
+        ) : null}
+        <Connect onBuilt={(id) => navigate(`/tools/ontology/${encodeURIComponent(id)}`)} />
       </div>
     )
   }
 
   const raw = params.get('tab')
-  // Ask lives in the right-side assistant — old ?tab=ask / use / rules URLs open Overview.
-  const tab: Tab = raw === 'map' || raw === 'actions'
-    ? raw
-    : 'overview'
+  // Ask lives in the right-side assistant — old ?tab=ask / use / rules / actions URLs open Overview.
+  const tab: Tab = raw === 'map' ? raw : 'overview'
   return (
     <Workspace key={oid} oid={oid} tab={tab}
       others={known.map((o) => ({ id: o.id, name: o.name }))}
@@ -119,10 +118,8 @@ function Workspace({ oid, tab, others, onTab, onSwitch, onNew, onAll, onDeleted 
   const [tick, setTick] = useState(0)
   const [fresh, setFresh] = useState<OntoView | null>(null)
   const state = useAsync((signal) => api.ontoView(oid, signal), [oid, tick])
-  const align = useAsync((signal) => api.ontoAlignment(oid, signal), [oid, tick])
   const view = fresh ?? state.data
   useEffect(() => { setFresh(null) }, [state.data])
-  const preferredRepo = align.data?.repository_key ?? null
 
   if (!view && state.initialLoading) return <div className="page"><LoadingState label="Loading the ontology" /></div>
   if (!view) {
@@ -145,7 +142,7 @@ function Workspace({ oid, tab, others, onTab, onSwitch, onNew, onAll, onDeleted 
   return (
     <div className="page page--fill">
       <LifecycleBar oid={oid} onChange={() => setTick((t) => t + 1)} />
-      <OntologyView view={view} tab={tab} onTab={onTab} preferredRepo={preferredRepo}
+      <OntologyView view={view} tab={tab} onTab={onTab}
         oid={oid} others={others} onSwitch={onSwitch} onNew={onNew} onAll={onAll}
         onChange={(next) => (next ? setFresh(next) : setTick((t) => t + 1))}
         onDeleted={onDeleted} />

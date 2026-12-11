@@ -209,6 +209,19 @@ def _pick_metrics(requirement: str, chosen: list[str] | None, ontology: str = "c
                         break
             except Exception:  # noqa: BLE001
                 pass
+        # Vague prompts ("overall report", "generate report") still need a story.
+        if not picks:
+            prefer = sorted(
+                rows,
+                key=lambda r: (
+                    0 if (r["title"] or "").lower().startswith(("total", "average", "number")) else 1,
+                    r["title"] or "",
+                ),
+            )
+            for r in prefer:
+                add(r)
+                if len(picks) >= limit:
+                    break
     return picks[:limit]
 
 

@@ -157,10 +157,30 @@ def register(app, platform) -> None:
     @app.get("/api/reports/suggestions")
     def report_suggestions_ep(request: Request, ontology: str = "cpg"):
         """3–4 ready-to-run report ideas built from this dataset."""
-        from backend.app.ingest.from_graph import build_error, ensure_metrics
+        import threading
+        from backend.app.ingest.from_graph import build_error, ensure_metrics, has_metrics
         from backend.app.reports.dynamic import report_suggestions
-        ensure_metrics(platform(request).layer, ontology)
-        return {"suggestions": report_suggestions(ontology), "build_error": build_error(ontology)}
+        layer = platform(request).layer
+        if has_metrics(ontology):
+            ensure_metrics(layer, ontology)  # cheap backfill path
+            err = build_error(ontology)
+            return {
+                "suggestions": report_suggestions(ontology),
+                "build_error": None if err == "preparing" else err,
+                "preparing": False,
+            }
+        # First open: prepare metrics in the background so the modal stays responsive.
+        def _warm() -> None:
+            ensure_metrics(layer, ontology)
+        threading.Thread(target=_warm, name=f"metrics-warm-{ontology}", daemon=True).start()
+        err = build_error(ontology)
+        preparing = (err in (None, "preparing")) or (err or "").startswith("Preparing")
+        return {
+            "suggestions": [],
+            "build_error": None if preparing else err,
+            "preparing": True,
+            "status": "Metrics are being prepared for this dataset…",
+        }
 
     @app.post("/api/reports/plan")
     def report_plan(body: ReportGenBody):
@@ -198,9 +218,19 @@ def register(app, platform) -> None:
     @app.post("/api/reports/generate")
     def report_generate(body: ReportGenBody, request: Request):
         """Generate a dynamic report from a requirement and the real dataset."""
-        from backend.app.ingest.from_graph import ensure_metrics
+        from backend.app.ingest.from_graph import build_error, ensure_metrics, has_metrics
         from backend.app.reports.dynamic import generate
         ensure_metrics(platform(request).layer, body.ontology)
+        if not has_metrics(body.ontology):
+            err = build_error(body.ontology)
+            if err == "preparing" or not err:
+                return JSONResponse(
+                    {"error": "Metrics are still being prepared for this dataset. Try again in a moment.",
+                     "type": "metrics_preparing", "preparing": True},
+                    status_code=409,
+                )
+            return JSONResponse({"error": err, "type": "metrics_unavailable"},
+                                status_code=409)
         return generate(body.requirement, title=body.title or None,
                         metrics=body.metrics or None, created_by=body.user_id,
                         detail=body.detail, ontology=body.ontology)

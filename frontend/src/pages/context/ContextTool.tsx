@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowRight, Brain, Plus, SearchX, X } from 'lucide-react'
+import { Brain, MessageSquare, Plus, SearchX, X } from 'lucide-react'
 import { api } from '../../api/client'
-import type { CtxChart, CtxGraphNode, CtxGraphOverview, CtxInsights } from '../../api/types'
+import type { CtxGraphNode, CtxGraphOverview, CtxInsights } from '../../api/types'
 import { LayerAskAssistant, type AskSeed } from '../../components/LayerAskAssistant'
 import { Button } from '../../components/Button'
-import { EChart } from '../../components/EChart'
 import { EmptyState } from '../../components/EmptyState'
 import { ErrorState } from '../../components/ErrorState'
 import { LoadingState } from '../../components/LoadingState'
@@ -13,8 +12,17 @@ import { PageHeader } from '../../components/PageHeader'
 import { useAsync } from '../../hooks/useAsync'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { formatCount } from '../../utils/onto'
-import { chartOption, compact } from './charts'
-import { ContextGraph } from './ContextGraph'
+import {
+  ContextGraph,
+  KIND_META,
+  displayLabel,
+  flowNeighbors,
+  formatCtxValue,
+  kindOf,
+  linkVerb,
+  pickNodes,
+  uniqueLinkLabels,
+} from './ContextGraph'
 
 function contextSuggestions(
   name: string,
@@ -32,7 +40,7 @@ function contextSuggestions(
   return out.filter((t, i, a) => a.indexOf(t) === i).slice(0, 6)
 }
 
-/** Context = data glance + layered context graph (entities → actions → events). */
+/** Context = network map + kind/link filters + detail + ask drawer. */
 export function ContextTool() {
   useDocumentTitle('Context')
   const { oid } = useParams()
@@ -53,7 +61,7 @@ export function ContextTool() {
       <div className="page">
         <PageHeader title="Context" />
         <EmptyState icon={Brain} title="Connect your data first"
-          description="Build an ontology first. Context shows your data and the story graph around its connections."
+          description="Build an ontology first. Context shows how meaning flows through your data."
           action={<Button variant="primary" icon={<Plus size={15} />} onClick={() => navigate('/tools/ontology/new')}>Connect data</Button>} />
       </div>
     )
@@ -71,144 +79,259 @@ export function ContextTool() {
     )
   }
   return (
-    <Workspace key={oid} oid={oid} name={current.name}
-      choices={ontologies.map((o) => ({ id: o.id, name: o.name }))}
-      onSwitch={(id) => navigate(`/tools/context/${encodeURIComponent(id)}`)} />
+    <Workspace key={oid} oid={oid} name={current.name} />
   )
 }
 
-function Workspace({ oid, name, choices, onSwitch }: {
+function Workspace({ oid, name }: {
   oid: string
   name: string
-  choices: Array<{ id: string; name: string }>
-  onSwitch: (id: string) => void
 }) {
   const graph = useAsync((signal) => api.ctxGraph(oid, signal), [oid])
   const glance = useAsync((signal) => api.ctxInsights(oid, signal), [oid])
   const [seedAsk, setSeedAsk] = useState<AskSeed | null>(null)
   const [picked, setPicked] = useState<CtxGraphNode | null>(null)
-  const openAsk = (q: AskSeed) => setSeedAsk(q)
+  const [askOpen, setAskOpen] = useState(false)
+  const [kindOn, setKindOn] = useState<Record<string, boolean>>({
+    entity: true, action: true, event: true, result: true,
+  })
+  const [relOn, setRelOn] = useState<Record<string, boolean>>({})
+
+  const g = graph.data
+  const data = glance.data
+  const loading = graph.initialLoading && !g
+  const error = graph.error
+
+  const relLabels = useMemo(
+    () => (g ? uniqueLinkLabels(g.links) : []),
+    [g],
+  )
+
+  useEffect(() => {
+    if (!relLabels.length) return
+    setRelOn((prev) => {
+      const next = { ...prev }
+      let changed = false
+      for (const r of relLabels) {
+        if (next[r] === undefined) {
+          next[r] = true
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [relLabels])
+
+  const enabledKinds = useMemo(
+    () => new Set(Object.entries(kindOn).filter(([, on]) => on).map(([k]) => k)),
+    [kindOn],
+  )
+  const enabledRels = useMemo(
+    () => new Set(Object.entries(relOn).filter(([, on]) => on).map(([k]) => k)),
+    [relOn],
+  )
+
+  const openAsk = (q: AskSeed) => {
+    setSeedAsk(q)
+    setAskOpen(true)
+  }
   const askNode = (node: CtxGraphNode) => {
-    if (!node.question) return
+    if (!node.question) {
+      setAskOpen(true)
+      return
+    }
     openAsk({
       question: node.question,
       nodeId: node.id,
       seedFacts: node.seed_facts?.length ? node.seed_facts : undefined,
     })
   }
-  const g = graph.data
-  const data = glance.data
-  const loading = (graph.initialLoading && !g) || (glance.initialLoading && !data)
-  const error = graph.error || glance.error
+
+  const visibleCount = useMemo(() => {
+    if (!g) return { nodes: 0, links: 0 }
+    const shown = pickNodes(g.nodes).filter((n) => enabledKinds.has(kindOf(n)))
+    const ids = new Set(shown.map((n) => n.id))
+    const links = g.links.filter(
+      (l) => ids.has(l.source) && ids.has(l.target) && enabledRels.has(linkVerb(l.label)),
+    )
+    return { nodes: shown.length, links: links.length }
+  }, [g, enabledKinds, enabledRels])
 
   return (
-    <div className="page page--fill layer-with-ask">
-      <div className="layer-shell">
-        <div className="layer-shell__main">
-          <PageHeader title={name}
-            actions={choices.length > 1 ? (
-              <select className="input" value={oid} aria-label="Choose data" onChange={(e) => onSwitch(e.target.value)}>
-                {choices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-              </select>
-            ) : null} />
+    <div className="page page--fill cx-page">
+      {loading ? <LoadingState label="Reading context" /> : null}
+      {error && !g ? <ErrorState error={error} onRetry={() => { graph.reload(); glance.reload() }} /> : null}
 
-          {loading ? <LoadingState label="Reading context" /> : null}
-          {error && !g && !data ? <ErrorState error={error} onRetry={() => { graph.reload(); glance.reload() }} /> : null}
+      {g ? (
+        <section className="cg-shell">
+          <div className={`cg-stage${picked ? ' cg-stage--split' : ''}`}>
+            <aside className="cg-legend" aria-label="Filter kinds and links">
+              <h3>Kinds</h3>
+              <ul className="cg-legend__list">
+                {Object.entries(KIND_META).map(([key, meta]) => (
+                  <li key={key}>
+                    <label className="cg-legend__row">
+                      <input
+                        type="checkbox"
+                        checked={kindOn[key] !== false}
+                        onChange={() => setKindOn((s) => ({ ...s, [key]: !s[key] }))}
+                      />
+                      <i style={{ background: meta.color }} aria-hidden="true" />
+                      <span>{meta.label}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              <h3>Links</h3>
+              <p className="cg-legend__count">
+                <b>{formatCount(visibleCount.nodes)}</b> shown · <b>{formatCount(visibleCount.links)}</b> links
+              </p>
+              {relLabels.length ? (
+                <ul className="cg-legend__list cg-legend__list--rels">
+                  {relLabels.map((r) => (
+                    <li key={r}>
+                      <label className="cg-legend__row">
+                        <input
+                          type="checkbox"
+                          checked={relOn[r] !== false}
+                          onChange={() => setRelOn((s) => ({ ...s, [r]: s[r] === false }))}
+                        />
+                        <span>{r}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </aside>
 
-          {data?.kpis?.length ? (
-            <section className="cx-kpis" aria-label="Key numbers from data">
-              {data.kpis.map((k) => (
-                <button key={k.label} type="button" className="cx-kpi" onClick={() => openAsk(k.question)}
-                  title={`Ask: ${k.question}`}>
-                  <span className="cx-kpi__value">{compact(k.value)}{k.unit ? <small> {k.unit}</small> : null}</span>
-                  <span className="cx-kpi__label">{k.label}</span>
-                </button>
-              ))}
-            </section>
-          ) : null}
+            <div className="cg-stage__graph">
+              <ContextGraph
+                nodes={g.nodes}
+                links={g.links}
+                selectedId={picked?.id ?? null}
+                onSelect={setPicked}
+                enabledKinds={enabledKinds}
+                enabledRels={enabledRels.size ? enabledRels : new Set(relLabels)}
+              />
+            </div>
 
-          {g ? (
-            <section className="cg-shell">
-              <div className="cg-toolbar" aria-label="Context summary">
-                <span><b>{formatCount(g.summary.entities)}</b> entities</span>
-                <span><b>{formatCount(g.summary.actions)}</b> actions</span>
-                <span><b>{formatCount(g.summary.events)}</b> events</span>
-                <span><b>{formatCount(g.summary.results)}</b> results</span>
-                <span><b>{formatCount(g.summary.links)}</b> links</span>
-              </div>
-              <div className="cg-stage">
-                <ContextGraph
-                  nodes={g.nodes}
-                  links={g.links}
-                  selectedId={picked?.id ?? null}
-                  onSelect={setPicked}
-                />
-                {picked ? (
-                  <aside className="cg-detail" aria-label="Selected node">
-                    <header>
-                      <div>
-                        <em>{picked.kind}</em>
-                        <strong>{picked.label}</strong>
-                      </div>
-                      <button type="button" aria-label="Close" onClick={() => setPicked(null)}>
-                        <X size={14} />
-                      </button>
-                    </header>
-                    {picked.detail ? <p>{picked.detail}</p> : null}
-                    {picked.question ? (
-                      <Button size="sm" variant="primary" onClick={() => askNode(picked)}>
-                        Ask about this
-                      </Button>
-                    ) : null}
-                  </aside>
-                ) : null}
-              </div>
-            </section>
-          ) : null}
+            {picked ? (
+              <FlowExpand
+                focus={picked}
+                nodes={g.nodes}
+                links={g.links}
+                onClose={() => setPicked(null)}
+                onAsk={() => askNode(picked)}
+                onPick={setPicked}
+              />
+            ) : null}
+          </div>
+        </section>
+      ) : null}
 
-          {data?.charts?.length ? (
-            <section className="cx-grid" aria-label="Charts from data">
-              {data.charts.map((c) => (
-                <ChartCard key={c.id} c={c} onAsk={() => openAsk(c.question)} />
-              ))}
-            </section>
-          ) : null}
+      <button
+        type="button"
+        className="cx-ask-fab"
+        aria-label="Open ask assistant"
+        aria-expanded={askOpen}
+        onClick={() => setAskOpen(true)}
+      >
+        <MessageSquare size={18} aria-hidden="true" />
+        <span>Ask</span>
+      </button>
+
+      {askOpen ? (
+        <div className="cx-ask-layer cx-ask-layer--right" role="presentation">
+          <button type="button" className="cx-ask-scrim" aria-label="Close ask" onClick={() => setAskOpen(false)} />
+          <aside className="cx-ask-drawer cx-ask-drawer--right" role="dialog" aria-modal="true" aria-label="Ask about context">
+            <header className="cx-ask-drawer__head">
+              <strong>Ask · Context</strong>
+              <button type="button" aria-label="Close" onClick={() => setAskOpen(false)}>
+                <X size={16} />
+              </button>
+            </header>
+            <div className="cx-ask-drawer__body">
+              <LayerAskAssistant
+                oid={oid}
+                layer="context"
+                seedQuestion={seedAsk}
+                onSeedConsumed={() => setSeedAsk(null)}
+                suggestions={contextSuggestions(name, g, data)}
+                stats={(
+                  <p>
+                    Context · <b>{formatCount(g?.summary.entities ?? 0)}</b> entities
+                    {' '}· <b>{formatCount(g?.summary.links ?? 0)}</b> links
+                  </p>
+                )}
+              />
+            </div>
+          </aside>
         </div>
-
-        <LayerAskAssistant
-          oid={oid}
-          layer="context"
-          seedQuestion={seedAsk}
-          onSeedConsumed={() => setSeedAsk(null)}
-          suggestions={contextSuggestions(name, g, data)}
-          stats={(
-            <p>
-              Context · <b>{formatCount(g?.summary.entities ?? 0)}</b> entities
-              {' '}· <b>{formatCount(data?.kpis.length ?? 0)}</b> numbers
-              {' '}· <b>{formatCount(data?.charts.length ?? 0)}</b> charts.
-            </p>
-          )}
-        />
-      </div>
+      ) : null}
     </div>
   )
 }
 
-function ChartCard({ c, onAsk }: { c: CtxChart; onAsk: () => void }) {
-  const option = useMemo(() => chartOption(c.kind, c.x, c.y, c.y_label, c.horizontal), [c])
+function FlowExpand({ focus, nodes, links, onClose, onAsk, onPick }: {
+  focus: CtxGraphNode
+  nodes: CtxGraphNode[]
+  links: CtxGraphLinkLike[]
+  onClose: () => void
+  onAsk: () => void
+  onPick: (n: CtxGraphNode) => void
+}) {
+  const { groups, edges } = flowNeighbors(focus, nodes, links)
+  const meta = KIND_META[kindOf(focus)]
   return (
-    <article className="cx-card">
-      <header>
-        <h3>{c.title}</h3>
-        {c.subtitle ? <p>{c.subtitle}</p> : null}
+    <aside className="cg-expand" aria-label="Selected node">
+      <header className="cg-expand__head">
+        <div>
+          <em style={meta ? { color: meta.color } : undefined}>{meta?.label || kindOf(focus)}</em>
+          <strong>{focus.label}</strong>
+        </div>
+        <button type="button" aria-label="Close" onClick={onClose}><X size={16} /></button>
       </header>
-      <EChart option={option} ariaLabel={c.title}
-        height={c.horizontal ? Math.max(220, c.x.length * 26) : 240} />
-      {c.question ? (
-        <button type="button" className="cx-card__ask" onClick={onAsk}>
-          <ArrowRight size={13} aria-hidden="true" /> {c.question}
-        </button>
+      {focus.detail ? <p className="cg-expand__detail">{focus.detail}</p> : null}
+      {focus.value != null ? (
+        <p className="cg-expand__value">{formatCtxValue(Number(focus.value))}</p>
       ) : null}
-    </article>
+
+      <div className="cg-expand__flow">
+        {groups.map((g) => (
+          <div key={g.kind} className={`cg-expand__lane is-${g.kind}`}>
+            <h4>{g.title}</h4>
+            <ul>
+              {g.items.map((n) => (
+                <li key={n.id} className={n.id === focus.id ? 'is-focus' : undefined}>
+                  <button type="button" className="cg-expand__pick" onClick={() => onPick(n)}>
+                    <span>{displayLabel(n, 28)}</span>
+                    {n.value != null ? <b>{formatCtxValue(Number(n.value))}</b> : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+
+      {edges.length ? (
+        <div className="cg-expand__edges">
+          <h4>Connections</h4>
+          <ul>
+            {edges.slice(0, 14).map((e, i) => (
+              <li key={`${e.from}-${e.to}-${i}`}>
+                <span>{e.from}</span>
+                <em>{e.label}</em>
+                <span>{e.to}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <Button size="sm" variant="primary" onClick={onAsk}>Ask about this</Button>
+    </aside>
   )
 }
+
+type CtxGraphLinkLike = import('../../api/types').CtxGraphLink

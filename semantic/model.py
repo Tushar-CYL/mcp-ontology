@@ -51,6 +51,12 @@ MONEY_WORDS = re.compile(r"(amount|price|value|revenue|sales|cost|fee|payment|ch
 COUNT_WORDS = re.compile(r"(qty|quantity|units|count|items|installment|instalment|number of)", re.I)
 PHYSICAL_WORDS = re.compile(r"(length|width|height|weight|size|score|rating|lat|lng|longitude|latitude|"
                             r"zip|postal|age|year|month|day|percent|pct|ratio|rate)", re.I)
+# Overview cards that scan every fact row hang the Semantic page on multi-GB
+# sources (same class of failure as kg.overview before sampling). Above this
+# many rows, the page lists metrics without live values/trends; opening a card
+# still computes one metric at a time.
+OVERVIEW_SCAN_ROWS = 250_000
+OVERVIEW_TTL_S = 120
 
 
 class SemanticError(ValueError):
@@ -91,8 +97,20 @@ def _is_number(f) -> bool:
 
 def _unique(g, ref: str, col: str) -> bool:
     """A parent column joins safely only if each value appears once."""
-    n, d = g.sql(f"SELECT count({qi(col)}), count(DISTINCT {qi(col)}) FROM {ref}")[0]
-    return int(n or 0) == int(d or 0)
+    # Full DISTINCT on multi‑GB parents blocks Semantic propose for minutes.
+    # Sample first; only fall back to a full check on smaller tables.
+    try:
+        sample_n, sample_d = g.sql(
+            f"SELECT count({qi(col)}), count(DISTINCT {qi(col)}) FROM ("
+            f"SELECT {qi(col)} FROM {ref} WHERE {qi(col)} IS NOT NULL "
+            f"LIMIT {OVERVIEW_SCAN_ROWS})")[0]
+        sample_n, sample_d = int(sample_n or 0), int(sample_d or 0)
+        if sample_n < OVERVIEW_SCAN_ROWS:
+            return sample_n == sample_d
+        # Large parent: if the sample is unique, treat the declared key as safe.
+        return sample_n > 0 and sample_n == sample_d
+    except Exception:                              # noqa: BLE001 - refuse the join
+        return False
 
 
 def _groupable(g, ref: str, f) -> bool:
@@ -100,7 +118,12 @@ def _groupable(g, ref: str, f) -> bool:
         return False
     if f.get("role") in ("identifier", "reference", "name", "text"):
         return False
-    n = int(g.sql(f"SELECT approx_count_distinct({qi(f['column'])}) FROM {ref}")[0][0] or 0)
+    # Ontology roles that already mean "few values" — skip a warehouse scan.
+    if f.get("role") in ("category", "flag", "status", "enum"):
+        return True
+    n = int(g.sql(
+        f"SELECT approx_count_distinct({qi(f['column'])}) FROM ("
+        f"SELECT {qi(f['column'])} FROM {ref} LIMIT {OVERVIEW_SCAN_ROWS})")[0][0] or 0)
     return 2 <= n <= DIM_MAX_VALUES
 
 
@@ -173,6 +196,11 @@ def propose(layer, ontology_id: str) -> list[dict]:
     m = kg.model(layer, ontology_id)
     src = source_of(ontology_id)
     current = {d["name"]: d for d in defs.list_definitions(g, src)}
+    # If the warehouse cannot be opened, keep every existing proposal. Deleting
+    # drafts here would wipe the Semantic page whenever a source path is briefly
+    # missing (the same failure that emptied metrics after a restart).
+    if m.get("problems") and not m.get("sets"):
+        return list(current.values())
     made = []
     for member, s in m["sets"].items():
         if not s["key"]:
@@ -222,6 +250,10 @@ def propose(layer, ontology_id: str) -> list[dict]:
             made.append(definition)
     # A proposal this run no longer makes is removed; a person's decisions
     # (certified, retired) and metrics defined in words always stay.
+    # Only prune when we actually rebuilt from readable sets — never when the
+    # model is empty because a source file went missing.
+    if not made and not m.get("sets"):
+        return list(current.values())
     keep = {d["name"] for d in made}
     for name, d in current.items():
         if d["status"] == "draft" and name not in keep and not _meta(g, ontology_id, name).get("from_words"):
@@ -343,7 +375,27 @@ def add_synonym(layer, ontology_id: str, name: str, word: str) -> list[str]:
     return defs.add_synonym(layer.graph, name, source_of(ontology_id), word)
 
 
-def decisions(layer, ontology_id: str) -> list[dict]:
+def _sample_total(layer, ontology_id: str, name: str) -> float | None:
+    """Aggregate a metric over a capped fact sample — fast enough for the
+    revenue decision chart on multi‑GB tables (ranking, not a certified figure)."""
+    from ontology import scale
+    d = _definition(layer.graph, ontology_id, name)
+    sql = (f"SELECT {d['value_expr']} FROM ("
+           f"SELECT * FROM ({d['base_sql']}) AS fact LIMIT {scale.SAMPLE_ROWS}"
+           f") AS fact")
+    try:
+        row = layer.graph.sql(sql)[0][0]
+    except Exception:                              # noqa: BLE001
+        return None
+    if row is None:
+        return None
+    try:
+        return float(row)
+    except (TypeError, ValueError):
+        return None
+
+
+def decisions(layer, ontology_id: str, rows_by_member: dict[str, int] | None = None) -> list[dict]:
     """Business words that several metrics could mean. Today: revenue, when
     two or more money totals exist and none is certified as revenue."""
     g = layer.graph
@@ -357,16 +409,31 @@ def decisions(layer, ontology_id: str) -> list[dict]:
     if decided or len(money) < 2:
         return []
     candidates = []
+    any_sampled = False
     for d, meta in money:
-        try:
-            total = value(layer, ontology_id, d["name"])["rows"][0][0]
-        except Exception:                          # noqa: BLE001 - shown as unknown
-            total = None
+        member = meta.get("member")
+        live = True
+        if rows_by_member is not None:
+            live = int(rows_by_member.get(member) or 0) <= OVERVIEW_SCAN_ROWS
+        total = None
+        sampled = False
+        if live:
+            try:
+                total = value(layer, ontology_id, d["name"])["rows"][0][0]
+            except Exception:                      # noqa: BLE001 - shown as unknown
+                total = None
+        else:
+            # Huge tables: sample total so the comparison chart is not blank.
+            total = _sample_total(layer, ontology_id, d["name"])
+            sampled = total is not None
+            any_sampled = any_sampled or sampled
         candidates.append({"name": d["name"], "title": d["title"], "value": total,
-                           "words": meta.get("words"), "thing": meta.get("thing")})
-    candidates.sort(key=lambda c: -(c["value"] or 0))
-    return [{"word": "revenue", "question": f"Revenue could be {len(candidates)} different numbers. Which one is it?",
-             "candidates": candidates}]
+                           "words": meta.get("words"), "thing": meta.get("thing"),
+                           "sampled": sampled})
+    candidates.sort(key=lambda c: (-(c["value"] is not None), -(c["value"] or 0), c["title"]))
+    q = f"Revenue could be {len(candidates)} different numbers. Which one is it?"
+    return [{"word": "revenue", "question": q, "candidates": candidates,
+             "sampled": any_sampled}]
 
 
 def decide(layer, ontology_id: str, word: str, name: str, by: str = "you") -> dict:
@@ -511,15 +578,37 @@ def _same(a, b, tol: float = 0.005) -> bool:
 
 
 # ------------------------------------------------------------------ views
-def card(layer, ontology_id: str, name: str) -> dict:
+def _set_row_counts(layer, ontology_id: str) -> dict[str, int]:
+    """Rows per ontology member (table). Used to skip full scans on overview."""
+    m = kg.model(layer, ontology_id)
+    g = layer.graph
+    out: dict[str, int] = {}
+    for member, s in m["sets"].items():
+        n = s.get("records")
+        if n is None:
+            try:
+                n = int(g.sql(f"SELECT count(*) FROM {s['ref']}")[0][0])
+            except Exception:                      # noqa: BLE001 - treat as large / skip
+                n = OVERVIEW_SCAN_ROWS + 1
+            s["records"] = n
+        out[member] = int(n)
+    return out
+
+
+def card(layer, ontology_id: str, name: str, *, live: bool = True) -> dict:
     g = layer.graph
     d = _definition(g, ontology_id, name)
     meta = _meta(g, ontology_id, name)
-    try:
-        total = value(layer, ontology_id, name)["rows"][0][0]
-    except Exception:                              # noqa: BLE001 - shown as unknown
-        total = None
-    warnings = drift(layer, ontology_id, name) if d["status"] == "approved" else []
+    total = None
+    spark: list = []
+    warnings: list = []
+    if live:
+        try:
+            total = value(layer, ontology_id, name)["rows"][0][0]
+        except Exception:                          # noqa: BLE001 - shown as unknown
+            total = None
+        warnings = drift(layer, ontology_id, name) if d["status"] == "approved" else []
+        spark = trend(layer, ontology_id, name)
     # A company-specific meaning is one a person has spelled out as a note on the
     # metric (set when it is certified or chosen in a decision). That differs from
     # the usual meaning of the word, so it carries the "company meaning" mark.
@@ -528,19 +617,32 @@ def card(layer, ontology_id: str, name: str) -> dict:
     company = (meta.get("note") or "").strip() or None
     return {"name": name, "title": d["title"], "status": SHOWN.get(d["status"], d["status"]),
             "value": total, "unit": d.get("unit") or None, "format": d.get("format"),
-            "trend": trend(layer, ontology_id, name), "thing": meta.get("thing"),
+            "trend": spark, "thing": meta.get("thing"),
             "synonyms": d.get("synonyms") or [], "drift": warnings, "owner": d.get("owner") or None,
-            "dims": meta.get("dims") or [], "words": meta.get("words"), "company_meaning": company}
+            "dims": meta.get("dims") or [], "words": meta.get("words"), "company_meaning": company,
+            "live": live}
 
 
 def overview(layer, ontology_id: str) -> dict:
     """Everything the Semantic page shows first: proposals refreshed, cards,
     and any decision a person must take."""
+    from ontology import cache
+    return cache.remember(layer.graph, "sem.overview", ontology_id, (),
+                          lambda: _overview(layer, ontology_id),
+                          ttl=OVERVIEW_TTL_S)
+
+
+def _overview(layer, ontology_id: str) -> dict:
     propose(layer, ontology_id)
     g = layer.graph
+    rows_by_member = _set_row_counts(layer, ontology_id)
     names = [d["name"] for d in defs.list_definitions(g, source_of(ontology_id))
              if d["status"] != "deprecated"]
-    cards = [card(layer, ontology_id, n) for n in names]
+    cards = []
+    for n in names:
+        member = _meta(g, ontology_id, n).get("member")
+        live = int(rows_by_member.get(member) or 0) <= OVERVIEW_SCAN_ROWS
+        cards.append(card(layer, ontology_id, n, live=live))
     order = {"certified": 0, "proposed": 1}
     # Money first, then counts of things, then the rest.
     cards.sort(key=lambda c: (order.get(c["status"], 2),
@@ -548,10 +650,12 @@ def overview(layer, ontology_id: str) -> dict:
                               c["title"]))
     view = simple.view(g, ontology_id)
     return {"ontology": {"id": view["id"], "name": view["name"]},
-            "decisions": decisions(layer, ontology_id), "metrics": cards,
+            "decisions": decisions(layer, ontology_id, rows_by_member=rows_by_member),
+            "metrics": cards,
             "summary": {"certified": sum(c["status"] == "certified" for c in cards),
                         "proposed": sum(c["status"] == "proposed" for c in cards),
-                        "drift": sum(bool(c["drift"]) for c in cards)}}
+                        "drift": sum(bool(c["drift"]) for c in cards),
+                        "live_values": sum(1 for c in cards if c.get("live", True))}}
 
 
 def detail(layer, ontology_id: str, name: str, by: str | None = None) -> dict:

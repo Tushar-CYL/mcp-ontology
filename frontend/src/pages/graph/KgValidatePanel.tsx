@@ -1,24 +1,60 @@
-import { useState } from 'react'
-import { CheckCircle2, Loader2, ShieldCheck, TriangleAlert, Wand2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { CheckCircle2, Loader2, ShieldCheck, TriangleAlert, Wand2, X } from 'lucide-react'
 import { API_BASE, api } from '../../api/client'
+import type { KgValidateReport } from '../../api/types'
 import { Badge } from '../../components/Badge'
 import { Button } from '../../components/Button'
-import { ErrorState } from '../../components/ErrorState'
-import { LoadingState } from '../../components/LoadingState'
-import { useAsync } from '../../hooks/useAsync'
 
 type Step = { text: string; status?: string; kind?: string; type?: string }
 
-/** Schema-vs-record knowledge graph validation report, with a one-click,
- *  governed Solve pass that streams each fix live. */
-export function KgValidatePanel({ oid }: { oid: string }) {
-  const report = useAsync((signal) => api.kgValidate(oid, signal), [oid])
+/**
+ * After build, validation runs quietly. Issues surface as a bottom-left notice
+ * the user can open for details / Solve, or dismiss.
+ */
+export function KgValidatePanel({ oid, refreshKey }: { oid: string; refreshKey?: string | number }) {
+  const [data, setData] = useState<KgValidateReport | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [notice, setNotice] = useState(false)
+  const [open, setOpen] = useState(false)
   const [solving, setSolving] = useState(false)
   const [steps, setSteps] = useState<Step[]>([])
   const [doneLine, setDoneLine] = useState<string | null>(null)
 
+  const load = async (signal?: AbortSignal) => {
+    setLoading(true)
+    try {
+      const report = await api.kgValidate(oid, signal)
+      if (signal?.aborted) return
+      setData(report)
+      const hasIssues = !report.summary.ok || (report.issues?.length ?? 0) > 0
+      setNotice(hasIssues)
+      if (!hasIssues) setOpen(false)
+    } catch {
+      if (signal?.aborted) return
+      // Keep prior report; don't spam the notice on a flaky check.
+    } finally {
+      if (!signal?.aborted) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    setData(null)
+    setNotice(false)
+    setOpen(false)
+    setSteps([])
+    setDoneLine(null)
+    void load(ctrl.signal)
+    return () => ctrl.abort()
+    // refreshKey re-runs after Build again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [oid, refreshKey])
+
   async function solve() {
-    setSolving(true); setSteps([]); setDoneLine(null)
+    setSolving(true)
+    setSteps([])
+    setDoneLine(null)
+    setOpen(true)
     try {
       const res = await fetch(`${API_BASE}/kg/${encodeURIComponent(oid)}/resolve`, { method: 'POST' })
       if (!res.body) throw new Error('No response stream')
@@ -39,7 +75,7 @@ export function KgValidatePanel({ oid }: { oid: string }) {
           else if (ev.text) setSteps((s) => [...s, ev])
         }
       }
-      await report.reload()
+      await load()
     } catch (e) {
       setSteps((s) => [...s, { text: e instanceof Error ? e.message : 'Could not resolve.', status: 'error' }])
     } finally {
@@ -47,68 +83,121 @@ export function KgValidatePanel({ oid }: { oid: string }) {
     }
   }
 
-  if (report.initialLoading) return <LoadingState label="Validating knowledge graph" />
-  if (report.error) return <ErrorState error={report.error} onRetry={report.reload} />
-  const data = report.data
-  if (!data) return null
-  const s = data.summary
+  if (!notice && !open) return null
+
+  const s = data?.summary
+  const issueCount = data?.issues?.length ?? 0
+  const unresolved = s?.unresolved_references ?? 0
 
   return (
-    <section className="kg-validate" aria-label="Knowledge graph validation">
-      <header className="kg-validate__head">
-        <div>
-          <h3><ShieldCheck size={16} aria-hidden="true" /> Graph validation</h3>
-          <p className="muted">Schema-level links vs records that actually join. Orphans and duplicate identity are surfaced here.</p>
+    <div className="kg-notice" role="status" aria-live="polite">
+      {!open ? (
+        <div className="kg-notice__card">
+          <div className="kg-notice__icon" aria-hidden="true">
+            {loading ? <Loader2 size={16} className="spin" /> : <TriangleAlert size={16} />}
+          </div>
+          <div className="kg-notice__body">
+            <strong>Graph issues found</strong>
+            <p>
+              {issueCount ? `${issueCount} issue${issueCount === 1 ? '' : 's'}` : 'Issues'}
+              {unresolved ? ` · ${unresolved.toLocaleString()} unresolved refs` : ''}
+            </p>
+          </div>
+          <Button size="sm" variant="primary" onClick={() => setOpen(true)}>Open</Button>
+          <button
+            type="button"
+            className="kg-notice__x"
+            aria-label="Dismiss"
+            onClick={() => { setNotice(false); setOpen(false) }}
+          >
+            <X size={15} />
+          </button>
         </div>
-        <div className="found__card-actions">
-          <Badge tone={s.ok ? 'teal' : 'amber'}>{s.ok ? 'Sound' : 'Issues found'}</Badge>
-          {!s.ok ? (
-            <Button size="sm" variant="primary" onClick={solve} disabled={solving}>
-              {solving ? <><Loader2 size={13} className="spin" aria-hidden="true" /> Resolving…</>
-                : <><Wand2 size={13} aria-hidden="true" /> Solve</>}
-            </Button>
-          ) : null}
-          <Button size="sm" variant="secondary" onClick={report.reload} disabled={solving}>Re-check</Button>
-        </div>
-      </header>
-      <ul className="kg-validate__stats">
-        <li><strong>{s.edges}</strong> edges</li>
-        <li><strong>{s.edges_sound}</strong> sound</li>
-        <li><strong>{s.edges_with_orphans ?? 0}</strong> with orphans</li>
-        <li><strong>{s.unresolved_references ?? 0}</strong> unresolved refs</li>
-        {s.resolved_references ? <li><strong>{s.resolved_references}</strong> resolved</li> : null}
-      </ul>
-
-      {(solving || steps.length || doneLine) ? (
-        <div className="kg-resolve" aria-live="polite">
-          <p className="kg-resolve__title">
-            {solving ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <CheckCircle2 size={13} aria-hidden="true" />}
-            {solving ? ' Resolving issues…' : ' Resolution complete'}
-          </p>
-          <ol className="kg-resolve__steps">
-            {steps.map((st, i) => (
-              <li key={i} className={st.status === 'error' ? 'is-error' : 'is-done'}>
-                {st.status !== 'error' ? <CheckCircle2 size={12} aria-hidden="true" /> : <TriangleAlert size={12} aria-hidden="true" />}
-                <span>{st.text}</span>
-              </li>
-            ))}
-          </ol>
-          {doneLine ? <p className="kg-resolve__done">{doneLine}</p> : null}
-        </div>
-      ) : null}
-
-      {data.issues?.length ? (
-        <ul className="accel-errors">
-          {data.issues.slice(0, 25).map((i, idx) => (
-            <li key={`${i.kind}-${idx}`}>
-              <TriangleAlert size={13} aria-hidden="true" /> <strong>{i.kind}</strong>
-              {i.detail || i.message ? ` — ${i.detail || i.message}` : ''}
-            </li>
-          ))}
-        </ul>
       ) : (
-        <p className="muted">Every declared edge joins real records.</p>
+        <div className="kg-notice__panel" role="dialog" aria-label="Graph validation">
+          <header className="kg-notice__panel-head">
+            <h3><ShieldCheck size={16} aria-hidden="true" /> Graph validation</h3>
+            <div className="kg-validate__actions">
+              {s ? (
+                <Badge tone={s.ok ? 'teal' : 'amber'}>{s.ok ? 'Sound' : 'Issues found'}</Badge>
+              ) : null}
+              {s && !s.ok ? (
+                <Button size="sm" variant="primary" onClick={() => void solve()} disabled={solving}>
+                  {solving
+                    ? <><Loader2 size={13} className="spin" aria-hidden="true" /> Resolving…</>
+                    : <><Wand2 size={13} aria-hidden="true" /> Solve</>}
+                </Button>
+              ) : null}
+              <Button size="sm" variant="secondary" onClick={() => void load()} disabled={solving || loading}>
+                Re-check
+              </Button>
+              <button
+                type="button"
+                className="kg-notice__x"
+                aria-label="Close"
+                onClick={() => setOpen(false)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </header>
+
+          {s ? (
+            <ul className="kg-validate__stats">
+              <li><strong>{s.edges}</strong> edges</li>
+              <li><strong>{s.edges_sound}</strong> sound</li>
+              <li><strong>{s.edges_with_orphans ?? 0}</strong> with orphans</li>
+              <li><strong>{s.unresolved_references ?? 0}</strong> unresolved refs</li>
+              {s.resolved_references ? <li><strong>{s.resolved_references}</strong> resolved</li> : null}
+            </ul>
+          ) : null}
+
+          {(solving || steps.length || doneLine) ? (
+            <div className="kg-resolve" aria-live="polite">
+              <p className="kg-resolve__title">
+                {solving
+                  ? <Loader2 size={13} className="spin" aria-hidden="true" />
+                  : <CheckCircle2 size={13} aria-hidden="true" />}
+                {solving ? ' Resolving issues…' : ' Resolution complete'}
+              </p>
+              <ol className="kg-resolve__steps">
+                {steps.map((st, i) => (
+                  <li key={i} className={st.status === 'error' ? 'is-error' : 'is-done'}>
+                    {st.status !== 'error'
+                      ? <CheckCircle2 size={12} aria-hidden="true" />
+                      : <TriangleAlert size={12} aria-hidden="true" />}
+                    <span>{st.text}</span>
+                  </li>
+                ))}
+              </ol>
+              {doneLine ? <p className="kg-resolve__done">{doneLine}</p> : null}
+            </div>
+          ) : null}
+
+          {data?.issues?.length ? (
+            <ul className="accel-errors kg-notice__issues">
+              {data.issues.slice(0, 25).map((i, idx) => (
+                <li key={`${i.kind}-${idx}`}>
+                  <TriangleAlert size={13} aria-hidden="true" /> <strong>{i.kind}</strong>
+                  {issueText(i) ? ` — ${issueText(i)}` : ''}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted">Every declared edge joins real records.</p>
+          )}
+
+          <div className="kg-notice__panel-foot">
+            <Button size="sm" variant="secondary" onClick={() => { setOpen(false); setNotice(false) }}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
       )}
-    </section>
+    </div>
   )
+}
+
+function issueText(i: { detail?: string; message?: string; text?: string }) {
+  return i.text || i.detail || i.message || ''
 }

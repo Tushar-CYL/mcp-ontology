@@ -104,20 +104,32 @@ def connect_many(sources: list[str],
 
 
 def _from_folder(con, folder: Path, name: str | None) -> Schema:
-    files, warnings = [], []
+    files, warnings, db_files = [], [], []
     for f in sorted(folder.iterdir()):
         if not f.is_file():
             continue
         if f.suffix.lower() in FILE_TYPES or f.suffix.lower() in RDF_TYPES:
             files.append(f)
         elif f.suffix.lower() in DB_FILES:
+            db_files.append(f)
+    # Folder of only database file(s): open the single DB, or tell the user
+    # to pass each .db path when there are several.
+    if not files and db_files:
+        if len(db_files) == 1:
+            return _from_db_file(con, db_files[0], name or db_files[0].stem)
+        names = ", ".join(repr(f.name) for f in db_files)
+        raise SourceError(
+            f"folder {folder} has {len(db_files)} database files and no tabular files: {names}\n"
+            f"  Pass one .db / .sqlite / .duckdb path at a time (or upload each file).")
+    if db_files:
+        for f in db_files:
             warnings.append(
                 f"ignored database file {f.name!r} inside the folder; "
                 f"pass it directly to open it as its own source")
     if not files:
         raise SourceError(
             f"no readable files in {folder}\n"
-            f"  Looking for: {', '.join(sorted(set(FILE_TYPES) | RDF_TYPES))}"
+            f"  Looking for: {', '.join(sorted(set(FILE_TYPES) | RDF_TYPES | DB_FILES))}"
             + (f"\n  Warnings: {'; '.join(warnings)}" if warnings else ""))
     if len(files) == 1 and files[0].suffix.lower() in RDF_TYPES:
         return _from_rdf_file(files[0], name or folder.name)
@@ -418,31 +430,43 @@ def _from_files(con, files: list[Path], name: str,
 
         readers[table_name] = ref
         # A file declares nothing - no key, no nullability. Both are readable
-        # by counting, in ONE pass per file: on a million-row CSV a query per
-        # column would be minutes instead of seconds.
+        # by counting, in ONE pass per file. Huge / wide files are profiled on
+        # a capped sample of id-first columns so Connect stays usable on 10GB+.
+        from ontology.keys import PROFILE_ROW_CAP, profiled_column_list
         names = [c[0] for c in cols]
+        profiled = profiled_column_list(names)
         stats: dict[str, tuple] = {}
+        profile_rows = min(int(rows), PROFILE_ROW_CAP) if rows else 0
         if rows:
             try:
                 got = con.execute(profile_sql(table_name, names, ref)).fetchone()
-                for i, column_name in enumerate(names):
-                    # distinct, non-null
+                for i, column_name in enumerate(profiled):
+                    # distinct, non-null (over the sample)
                     stats[column_name] = (got[1 + i * 2], got[2 + i * 2])
             except Exception:                     # noqa: BLE001
                 # Profiling is an optimisation; never fail the read.
                 warnings.append(
                     f"{f.name}: could not profile every column; keys may be "
                     f"less certain")
+            if rows > PROFILE_ROW_CAP or len(names) > len(profiled):
+                warnings.append(
+                    f"{f.name}: profiled {len(profiled)}/{len(names)} columns "
+                    f"on up to {PROFILE_ROW_CAP:,} rows (full file has {rows:,})")
 
         columns = []
         for c in cols:
             d, nn = stats.get(c[0], (None, None))
+            # Key detection compares distinct to the profiled row count, not
+            # the full file size, when we only sampled.
+            nullable = True if nn is None else (nn < (profile_rows or rows))
             columns.append(Column(c[0], str(c[1]).upper(),
-                                  nullable=(nn is None or nn < rows),
+                                  nullable=nullable,
                                   distinct=d))
         t = Table(name=table_name, columns=columns,
-                  primary_key=[], foreign_keys=[], row_count=rows)
+                  primary_key=[], foreign_keys=[],
+                  row_count=profile_rows or rows)
         found = pick_key(t)
+        t.row_count = rows  # keep the real size for UI / ontology counts
         if found:
             t.primary_key = [found]
         tables.append(t)

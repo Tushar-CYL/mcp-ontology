@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts/core'
 import {
-  BarChart, GraphChart, HeatmapChart, LineChart, PieChart, RadarChart, ScatterChart, TreemapChart,
+  BarChart, GraphChart, HeatmapChart, LineChart, PieChart, RadarChart, SankeyChart, ScatterChart, TreemapChart,
 } from 'echarts/charts'
 import {
   GridComponent, LegendComponent, RadarComponent, TitleComponent, TooltipComponent, VisualMapComponent,
@@ -18,6 +18,7 @@ echarts.use([
   LineChart,
   PieChart,
   RadarChart,
+  SankeyChart,
   ScatterChart,
   TreemapChart,
   GridComponent,
@@ -37,7 +38,7 @@ interface EChartProps {
   option: ChartOption
   /** Describes the chart for screen readers and anyone not seeing it. */
   ariaLabel: string
-  height?: number
+  height?: number | string
   className?: string
   onEvents?: Record<string, ChartEventHandler>
   notMerge?: boolean

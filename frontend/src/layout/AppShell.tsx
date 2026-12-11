@@ -9,9 +9,7 @@ import {
   MessageSquare,
   Scale,
   Share2,
-  ShieldCheck,
   Sparkles,
-  Table2,
   Waypoints,
   X,
 } from 'lucide-react'
@@ -21,26 +19,26 @@ import { useSource } from '../context/SourceContext'
 import { clearSession, readSession } from '../session'
 import { cx } from '../utils/cx'
 
-/* Journey: Ontology (+ New connects data) → Data catalog → KG/Semantic/Context → Chat. */
+/* Nav: Data → Ontology (+ Map) / KG / Semantic / Context → Repository / Chat. */
 type NavItem = { to: string; label: string; icon: typeof Sparkles; layer?: StrataLayer }
 
-const JOURNEY_ITEMS: NavItem[] = [
-  { to: '/tools/ontology', label: 'Ontology', icon: Sparkles },
+const DATA_ITEMS: NavItem[] = [
   { to: '/data', label: 'Data', icon: Database },
-  { to: '/repository', label: 'Repository', icon: Library },
 ]
 
 const MEANING_ITEMS: NavItem[] = [
+  { to: '/tools/ontology', label: 'Ontology', icon: Sparkles },
   { to: '/tools/graph', label: 'Knowledge graph', icon: Waypoints, layer: 'graph' },
   { to: '/tools/semantic', label: 'Semantic', icon: Scale, layer: 'semantic' },
   { to: '/tools/context', label: 'Context', icon: Brain, layer: 'context' },
 ]
 
 const ACTION_ITEMS: NavItem[] = [
+  { to: '/repository', label: 'Repository', icon: Library },
   { to: '/chat', label: 'Chat with data', icon: MessageSquare },
 ]
 
-const NAV_ITEMS: NavItem[] = [...JOURNEY_ITEMS, ...MEANING_ITEMS, ...ACTION_ITEMS]
+const NAV_ITEMS: NavItem[] = [...DATA_ITEMS, ...MEANING_ITEMS, ...ACTION_ITEMS]
 
 export function AppShell() {
   const session = readSession()
@@ -56,13 +54,13 @@ export function AppShell() {
 
   const ontologyTab = useMemo(() => {
     const raw = new URLSearchParams(location.search).get('tab')
-    if (raw === 'map' || raw === 'actions') return raw
+    if (raw === 'map') return raw
     return 'overview'
   }, [location.search])
 
   const currentLabel = useMemo(() => {
     if (ontologyOid) {
-      const sub = ({ overview: 'Overview', map: 'Map', actions: 'Actions' } as const)[ontologyTab as 'overview' | 'map' | 'actions']
+      const sub = ({ overview: 'Overview', map: 'Map' } as const)[ontologyTab as 'overview' | 'map']
         ?? 'Overview'
       return `Ontology · ${sub}`
     }
@@ -71,12 +69,10 @@ export function AppShell() {
   }, [location.pathname, ontologyOid, ontologyTab])
 
   const ontologySubs = useMemo(() => {
-    if (!ontologyOid) return [] as Array<{ tab: string; label: string; icon: typeof Table2; to: string }>
+    if (!ontologyOid) return [] as Array<{ tab: string; label: string; icon: typeof Share2; to: string }>
     const base = `/tools/ontology/${encodeURIComponent(ontologyOid)}`
     return [
-      { tab: 'overview', label: 'Overview', icon: Table2, to: base },
       { tab: 'map', label: 'Map', icon: Share2, to: `${base}?tab=map` },
-      { tab: 'actions', label: 'Actions', icon: ShieldCheck, to: `${base}?tab=actions` },
     ]
   }, [ontologyOid])
 
@@ -96,12 +92,12 @@ export function AppShell() {
   // Only the layers this server offers (STRATA_LAYERS); all when it does not say.
   const on = health?.layers
   const allow = (item: NavItem) => !item.layer || !on || on.includes(item.layer)
-  const journey = JOURNEY_ITEMS.filter(allow)
+  const data = DATA_ITEMS.filter(allow)
   const meaning = MEANING_ITEMS.filter(allow)
   const action = ACTION_ITEMS.filter(allow)
-  const items = [...journey, ...meaning, ...action]
+  const items = [...data, ...meaning, ...action]
   const splitAfter = new Set([
-    journey[journey.length - 1]?.to,
+    data[data.length - 1]?.to,
     meaning[meaning.length - 1]?.to,
   ].filter(Boolean) as string[])
   if (!session) {
@@ -110,12 +106,12 @@ export function AppShell() {
   }
 
   const apiState = healthError
-    ? { label: 'API unreachable', tone: 'error' as const }
+    ? { label: 'API unreachable', tone: 'error' as const, detail: healthError instanceof Error ? healthError.message : undefined }
     : health?.warming
-      ? { label: 'Opening saved sources…', tone: 'neutral' as const }
+      ? { label: 'Opening saved sources…', tone: 'neutral' as const, detail: undefined }
       : health
-        ? { label: 'API online', tone: 'ok' as const }
-      : { label: loading ? 'Checking API' : 'API status unknown', tone: 'neutral' as const }
+        ? { label: 'API online', tone: 'ok' as const, detail: undefined }
+      : { label: loading ? 'Checking API' : 'API status unknown', tone: 'neutral' as const, detail: undefined }
 
   return (
     <div className="app-shell">
@@ -146,20 +142,14 @@ export function AppShell() {
         </div>
 
         <div className="topbar__right">
-          <span
-            className={cx('api-state', `api-state--${apiState.tone}`)}
-            role="status"
-            title={healthError instanceof Error ? healthError.message : undefined}
-          >
-            <span className="api-state__dot" aria-hidden="true" />
-            {apiState.label}
-          </span>
           <AccountMenu email={session.email} onSignOut={() => {
             clearSession()
             void api.logout().finally(() => window.location.assign('/login'))
           }} />
         </div>
       </header>
+
+      <ApiStatusPopup label={apiState.label} tone={apiState.tone} detail={apiState.detail} />
 
       <div className="app-body">
         <aside
@@ -239,6 +229,54 @@ export function AppShell() {
           </main>
         </div>
       </div>
+    </div>
+  )
+}
+
+function ApiStatusPopup({
+  label,
+  tone,
+  detail,
+}: {
+  label: string
+  tone: 'ok' | 'error' | 'neutral'
+  detail?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const prev = useRef<string | null>(null)
+
+  useEffect(() => {
+    // Skip the first "Checking API" flash; notify on real status changes.
+    if (prev.current === null) {
+      prev.current = label
+      if (tone === 'ok' || tone === 'error') setOpen(true)
+      return
+    }
+    if (prev.current === label) return
+    prev.current = label
+    setOpen(true)
+  }, [label, tone])
+
+  useEffect(() => {
+    if (!open) return
+    // Errors stay until dismissed; other states auto-clear.
+    if (tone === 'error') return
+    const t = window.setTimeout(() => setOpen(false), 4200)
+    return () => window.clearTimeout(t)
+  }, [open, tone, label])
+
+  if (!open) return null
+
+  return (
+    <div className={cx('api-pop', `api-pop--${tone}`)} role="status" aria-live="polite">
+      <span className="api-pop__dot" aria-hidden="true" />
+      <div className="api-pop__body">
+        <strong>{label}</strong>
+        {detail ? <p>{detail}</p> : null}
+      </div>
+      <button type="button" className="api-pop__x" aria-label="Dismiss" onClick={() => setOpen(false)}>
+        <X size={14} />
+      </button>
     </div>
   )
 }

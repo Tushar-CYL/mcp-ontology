@@ -93,9 +93,13 @@ def translate(sql: str, with_params: bool) -> str:
         out = sqlglot.transpile(text, read="postgres", write="duckdb")[0]
         # sqlglot writes now() as a bare CURRENT_TIMESTAMP, which DuckDB reads as a
         # column name inside ON CONFLICT ... SET; the function call form is unambiguous
-        return re.sub(r"\bCURRENT_TIMESTAMP\b(?!\s*\()", "now()", out)
+        out = re.sub(r"\bCURRENT_TIMESTAMP\b(?!\s*\()", "now()", out)
     except Exception:  # noqa: BLE001 - statements sqlglot cannot parse are passed through
-        return text
+        out = text
+    # DuckDB has JSON, not JSONB. sqlglot often leaves ::jsonb alone.
+    out = re.sub(r"::jsonb\b", "::JSON", out, flags=re.I)
+    out = re.sub(r"\bjsonb\b", "JSON", out, flags=re.I)
+    return out
 
 
 class _Column:

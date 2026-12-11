@@ -227,9 +227,28 @@ def _values(layer, ontology_id: str, question: str, unmatched: list[str], used: 
             field = next((f for f in (st or {}).get("fields", []) if f["label"] == label), None)
             if not st or not field:
                 continue
-            n = int(layer.graph.sql(
-                f"SELECT count(*) FROM {st['ref']} WHERE lower(CAST({kg.qi(field['column'])} AS VARCHAR))"
-                f" = lower({kg._lit(value)})")[0][0])
+            # Cap the count on huge tables so Context build never hangs on
+            # every matched phrase × full-table equality scan.
+            from ontology import scale
+            rows_est = st.get("records")
+            if rows_est is None:
+                try:
+                    rows_est = int(layer.graph.sql(f"SELECT count(*) FROM {st['ref']}")[0][0])
+                    st["records"] = rows_est
+                except Exception:                   # noqa: BLE001
+                    rows_est = scale.LIVE_SCAN_ROWS + 1
+            where = (f"lower(CAST({kg.qi(field['column'])} AS VARCHAR))"
+                     f" = lower({kg._lit(value)})")
+            if scale.is_huge(rows_est):
+                n = int(layer.graph.sql(
+                    f"SELECT count(*) FROM {scale.sample_ref(st['ref'], None)} t WHERE {where}"
+                )[0][0])
+                # Scale sample hit rate to the table size (estimate).
+                sample_size = min(scale.SAMPLE_ROWS, int(rows_est))
+                n = int(round(n * (int(rows_est) / max(1, sample_size)))) if sample_size else n
+            else:
+                n = int(layer.graph.sql(
+                    f"SELECT count(*) FROM {st['ref']} WHERE {where}")[0][0])
             out.append({"phrase": phrase, "value": value, "label": label, "thing": st["thing"],
                         "set": h["set"], "column": field["column"], "records": n})
     return out
@@ -339,7 +358,7 @@ def gather(layer, ontology_id: str, question: str, linked: dict, scope: dict, vi
 
     # The linked records: their fields and connections, from the data.
     for r in linked["records"]:
-        e = kg.entity(layer, ontology_id, r["set"], r["key"], sample=5)
+        e = kg.entity(layer, ontology_id, r["set"], r["key"], sample=2)
         label = str(e["label"])
         who = label if label.lower().startswith(str(e["thing"]).lower()) else f"{e['thing']} {label}"
         for f in e["fields"]:
@@ -480,9 +499,11 @@ def gather(layer, ontology_id: str, question: str, linked: dict, scope: dict, vi
     except Exception:                              # noqa: BLE001 - rules are a bonus, never a blocker
         pass
 
-    # Data problems on the links in scope: said, not hidden.
+    # Data problems: model open-errors only. Never cold-scan kg.overview on
+    # every Ask — that hangs industry-scale sources (full health is on KG).
     try:
-        health = kg.overview(layer, ontology_id)["health"]
+        health = [{"severity": "warning", "kind": "unreadable", "text": t}
+                  for t in (kg.model(layer, ontology_id).get("problems") or [])]
     except Exception:                              # noqa: BLE001 - checks are a bonus
         health = []
     for h in health:
@@ -603,7 +624,7 @@ def answer(client, question: str, packed: dict, instructions: str = "") -> dict:
                        "anything outside the facts): " + instructions.strip()[:1000])
         raw = client.complete([{"role": "system", "content": system},
                                {"role": "user", "content": f"Question: {question}\n\nFacts:\n{packed['text']}"}],
-                              max_tokens=600).strip()
+                              max_tokens=350).strip()
     except Exception as exc:                       # noqa: BLE001 - said plainly
         busy = getattr(exc, "rate_limited", False)
         return {"status": "ai_busy" if busy else "ai_error", "cited": [],
@@ -799,7 +820,7 @@ def _present(out: dict, view: dict) -> dict:
 
     sections = [
         {
-            "title": "Direct answer",
+            "title": "Answer",
             "summary": body.split("\n")[0][:220],
             "bullets": [ln.lstrip("-• ").strip() for ln in body.split("\n") if ln.strip()][:8]
                        or [body],

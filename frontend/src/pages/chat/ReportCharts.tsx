@@ -1,21 +1,9 @@
 /**
- * Backend notes for this report view
- * ------------------------------------
- * Bar charts must group with the metric's own expression
- * (`SELECT dim, <expr> AS value ... GROUP BY 1`), not a second count(*)
- * on top of an already-aggregated total. Even splits (every status near
- * 8,000) are real when the source rows are balanced — print the value on
- * the bar so the difference is visible.
- * Heatmaps must emit every status × country cell. A missing pair is 0,
- * not a hole. The payload is `matrix: { x, y, cells: [{x, y, value}] }`.
- * A time series or a price-vs-strength scatter is drawn only when the
- * section is a line, or when two numeric series are present. They are
- * not invented from a status count.
+ * Professional report charts for Strata.
+ * Restrained EY palette, readable labels, dense layout without empty holes.
  */
-import { useMemo, useState, type ReactNode } from 'react'
-import {
-  Activity, CheckCircle2, Database, DollarSign, Search, TrendingUp,
-} from 'lucide-react'
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { CheckCircle2, Search, TrendingUp } from 'lucide-react'
 import {
   Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart,
   Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart,
@@ -38,36 +26,48 @@ export type ReportSection = {
   columns?: string[]
 }
 
-const INK = '#fafafa'
+const INK = '#f4f4f5'
 const MUTED = '#a1a1aa'
-const GRID = '#334155'
-const PALETTE = ['#818cf8', '#38bdf8', '#34d399', '#fbbf24', '#fb7185', '#a78bfa']
+const GRID = 'rgba(255,255,255,0.08)'
+const AXIS = 'rgba(255,255,255,0.14)'
+const ACCENT = '#ffe600'
+const SERIES = ['#ffe600', '#5eead4', '#94a3b8', '#fbbf24', '#38bdf8', '#a3e635']
+const SINGLE = '#5eead4'
 
-const tipStyle = {
-  background: '#0f172a',
-  border: '1px solid #334155',
-  borderRadius: 10,
+const tipStyle: CSSProperties = {
+  background: '#1a1a22',
+  border: '1px solid rgba(255,255,255,0.12)',
+  borderRadius: 2,
   color: INK,
   fontSize: 12,
   padding: '8px 10px',
+  boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
 }
 
 function fmt(n: number) {
-  return Number(n).toLocaleString()
+  const v = Number(n)
+  if (!Number.isFinite(v)) return '—'
+  if (Math.abs(v) >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`
+  if (Math.abs(v) >= 10_000) return `${(v / 1_000).toFixed(1)}k`
+  if (Math.abs(v) > 0 && Math.abs(v) < 1) return `${(v * 100).toFixed(0)}%`
+  return v.toLocaleString()
 }
 
 function DarkTip({ active, payload, label }: {
   active?: boolean
-  payload?: Array<{ name?: string; value?: number; payload?: { dim?: string } }>
+  payload?: Array<{ name?: string; value?: number; payload?: { dim?: string; name?: string } }>
   label?: string
 }) {
   if (!active || !payload?.length) return null
   const row = payload[0]
   return (
     <div style={tipStyle}>
-      <div style={{ color: MUTED, marginBottom: 4 }}>{label || row.payload?.dim || row.name}</div>
+      <div style={{ color: MUTED, marginBottom: 4 }}>{label || row.payload?.dim || row.payload?.name || row.name}</div>
       {payload.map((item) => (
-        <div key={String(item.name)}>{item.name || 'Value'}: <strong>{fmt(Number(item.value || 0))}</strong></div>
+        <div key={String(item.name)} style={{ display: 'flex', gap: 8, justifyContent: 'space-between' }}>
+          <span style={{ color: MUTED }}>{item.name || 'Value'}</span>
+          <strong>{fmt(Number(item.value || 0))}</strong>
+        </div>
       ))}
     </div>
   )
@@ -75,29 +75,44 @@ function DarkTip({ active, payload, label }: {
 
 function ChartCard({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
   return (
-    <section className={`rounded-2xl border border-slate-800 bg-slate-900/80 p-4 ${wide ? 'lg:col-span-2' : ''}`}>
-      <h3 className="mb-3 text-sm font-semibold text-zinc-50">{title}</h3>
-      {children}
+    <section className={`rp-chart${wide ? ' rp-chart--wide' : ''}`}>
+      <header className="rp-chart__head"><h3>{title}</h3></header>
+      <div className="rp-chart__body">{children}</div>
     </section>
   )
 }
 
 function StatusBar({ heading, rows }: { heading: string; rows: Array<{ dim: string; value: number }> }) {
+  const data = rows.slice(0, 16)
+  const angled = data.length > 5
   return (
-    <ChartCard title={heading} wide>
-      <div className="h-[320px] w-full">
+    <ChartCard title={heading} wide={data.length <= 6}>
+      <div className="rp-chart__plot" style={{ height: data.length > 8 ? 260 : 220 }}>
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={rows} margin={{ top: 28, right: 8, left: 0, bottom: 48 }} barSize={40} barCategoryGap="32%">
-            <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
-            <XAxis dataKey="dim" interval={0} angle={-45} textAnchor="end" height={72}
-              tick={{ fill: MUTED, fontSize: 11 }} axisLine={{ stroke: '#334155' }} tickLine={false} />
-            <YAxis tick={{ fill: MUTED, fontSize: 11 }} axisLine={false} tickLine={false}
-              tickFormatter={(v) => fmt(Number(v))} />
-            <Tooltip content={<DarkTip />} cursor={{ fill: 'rgba(148,163,184,0.08)' }} />
-            <Bar dataKey="value" radius={[4, 4, 0, 0]}>
-              {rows.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-              <LabelList dataKey="value" position="top" formatter={(v) => fmt(Number(v))}
-                style={{ fill: INK, fontSize: 11, fontWeight: 600 }} />
+          <BarChart
+            data={data}
+            margin={{ top: 22, right: 8, left: 0, bottom: angled ? 52 : 28 }}
+            barSize={Math.min(28, Math.max(14, Math.floor(280 / Math.max(data.length, 1))))}
+            barCategoryGap="28%"
+          >
+            <CartesianGrid strokeDasharray="2 6" stroke={GRID} vertical={false} />
+            <XAxis
+              dataKey="dim"
+              interval={0}
+              angle={angled ? -28 : 0}
+              textAnchor={angled ? 'end' : 'middle'}
+              height={angled ? 58 : 28}
+              tick={{ fill: MUTED, fontSize: 11 }}
+              axisLine={{ stroke: AXIS }}
+              tickLine={false}
+            />
+            <YAxis tick={{ fill: MUTED, fontSize: 11 }} axisLine={false} tickLine={false} width={44} tickFormatter={(v) => fmt(Number(v))} />
+            <Tooltip content={<DarkTip />} cursor={{ fill: 'rgba(255,230,0,0.06)' }} />
+            <Bar dataKey="value" radius={[2, 2, 0, 0]}>
+              {data.map((_, i) => (
+                <Cell key={i} fill={i === 0 ? ACCENT : SERIES[i % SERIES.length]} fillOpacity={i === 0 ? 1 : 0.88} />
+              ))}
+              <LabelList dataKey="value" position="top" formatter={(v) => fmt(Number(v))} style={{ fill: INK, fontSize: 10, fontWeight: 600 }} />
             </Bar>
           </BarChart>
         </ResponsiveContainer>
@@ -107,17 +122,26 @@ function StatusBar({ heading, rows }: { heading: string; rows: Array<{ dim: stri
 }
 
 function TrendLine({ heading, rows }: { heading: string; rows: Array<{ dim: string; value: number }> }) {
+  const angled = rows.length > 6
   return (
     <ChartCard title={heading}>
-      <div className="h-[280px] w-full">
+      <div className="rp-chart__plot" style={{ height: 220 }}>
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={rows} margin={{ top: 16, right: 12, left: 0, bottom: 40 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
-            <XAxis dataKey="dim" interval={0} angle={-45} textAnchor="end" height={64}
-              tick={{ fill: MUTED, fontSize: 11 }} />
-            <YAxis tick={{ fill: MUTED, fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={(v) => fmt(Number(v))} />
+          <LineChart data={rows} margin={{ top: 12, right: 12, left: 0, bottom: angled ? 48 : 28 }}>
+            <CartesianGrid strokeDasharray="2 6" stroke={GRID} vertical={false} />
+            <XAxis
+              dataKey="dim"
+              interval={0}
+              angle={angled ? -28 : 0}
+              textAnchor={angled ? 'end' : 'middle'}
+              height={angled ? 56 : 28}
+              tick={{ fill: MUTED, fontSize: 11 }}
+              axisLine={{ stroke: AXIS }}
+              tickLine={false}
+            />
+            <YAxis tick={{ fill: MUTED, fontSize: 11 }} axisLine={false} tickLine={false} width={44} tickFormatter={(v) => fmt(Number(v))} />
             <Tooltip content={<DarkTip />} />
-            <Line type="monotone" dataKey="value" stroke="#38bdf8" strokeWidth={2.5} dot={{ r: 3, fill: '#38bdf8' }} />
+            <Line type="monotone" dataKey="value" stroke={ACCENT} strokeWidth={2} dot={{ r: 2.5, fill: ACCENT, strokeWidth: 0 }} activeDot={{ r: 4 }} />
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -127,32 +151,34 @@ function TrendLine({ heading, rows }: { heading: string; rows: Array<{ dim: stri
 
 function Donut({ heading, rows }: { heading: string; rows: Array<{ dim: string; value: number }> }) {
   const total = rows.reduce((s, r) => s + Number(r.value || 0), 0)
+  const top = [...rows].sort((a, b) => b.value - a.value).slice(0, 6)
   return (
     <ChartCard title={heading}>
-      <div className="relative h-[240px] w-full">
-        <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
-            <Pie data={rows} dataKey="value" nameKey="dim" innerRadius={68} outerRadius={96} paddingAngle={2} stroke="#0f172a">
-              {rows.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-            </Pie>
-            <Tooltip content={<DarkTip />} />
-          </PieChart>
-        </ResponsiveContainer>
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center pb-6">
-          <div className="text-center">
-            <div className="text-2xl font-bold text-zinc-50">{fmt(total)}</div>
-            <div className="text-[11px] text-zinc-400">total</div>
+      <div className="rp-donut">
+        <div className="rp-donut__plot">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Pie data={top} dataKey="value" nameKey="dim" innerRadius={58} outerRadius={82} paddingAngle={2} stroke="#1a1a22" strokeWidth={2}>
+                {top.map((_, i) => <Cell key={i} fill={SERIES[i % SERIES.length]} />)}
+              </Pie>
+              <Tooltip content={<DarkTip />} />
+            </PieChart>
+          </ResponsiveContainer>
+          <div className="rp-donut__center">
+            <strong>{fmt(total)}</strong>
+            <span>total</span>
           </div>
         </div>
+        <ul className="rp-legend">
+          {top.map((r, i) => (
+            <li key={r.dim}>
+              <span className="rp-legend__swatch" style={{ background: SERIES[i % SERIES.length] }} />
+              <span className="rp-legend__label">{r.dim}</span>
+              <span className="rp-legend__value">{fmt(r.value)}</span>
+            </li>
+          ))}
+        </ul>
       </div>
-      <ul className="mt-1 flex flex-wrap justify-center gap-x-4 gap-y-1">
-        {rows.map((r, i) => (
-          <li key={r.dim} className="flex items-center gap-1.5 text-xs text-zinc-400">
-            <span className="inline-block h-2 w-2 rounded-full" style={{ background: PALETTE[i % PALETTE.length] }} />
-            {r.dim} · {fmt(r.value)}
-          </li>
-        ))}
-      </ul>
     </ChartCard>
   )
 }
@@ -176,8 +202,8 @@ function matrixFromRows(rows: Array<{ dim: string; value: number }>): Matrix | n
 }
 
 function heatColor(t: number) {
-  const stops = ['#0f172a', '#1e3a5f', '#0369a1', '#059669', '#d97706']
-  const i = Math.min(stops.length - 1, Math.floor(t * (stops.length - 1)))
+  const stops = ['#26262f', '#1e3a3a', '#0f766e', '#14b8a6', '#fbbf24', '#ffe600']
+  const i = Math.min(stops.length - 1, Math.max(0, Math.floor(t * (stops.length - 1))))
   return stops[i]
 }
 
@@ -191,27 +217,26 @@ function GroupedBars({ heading, matrix }: { heading: string; matrix: Matrix }) {
   })
   return (
     <ChartCard title={heading} wide>
-      <div className="w-full" style={{ height: Math.max(300, data.length * 42) }}>
+      <div className="rp-chart__plot" style={{ height: Math.max(220, data.length * 34 + 28) }}>
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart layout="vertical" data={data} margin={{ top: 8, right: 56, left: 8, bottom: 8 }} barSize={12} barGap={3}>
-            <CartesianGrid strokeDasharray="3 3" stroke={GRID} horizontal={false} />
-            <XAxis type="number" tick={{ fill: MUTED, fontSize: 11 }} tickFormatter={(v) => fmt(Number(v))} />
-            <YAxis type="category" dataKey="name" width={128} tick={{ fill: MUTED, fontSize: 11 }} />
-            <Tooltip content={<DarkTip />} />
+          <BarChart layout="vertical" data={data} margin={{ top: 4, right: 48, left: 4, bottom: 4 }} barSize={10} barGap={2} barCategoryGap="22%">
+            <CartesianGrid strokeDasharray="2 6" stroke={GRID} horizontal={false} />
+            <XAxis type="number" tick={{ fill: MUTED, fontSize: 11 }} axisLine={{ stroke: AXIS }} tickLine={false} tickFormatter={(v) => fmt(Number(v))} />
+            <YAxis type="category" dataKey="name" width={120} tick={{ fill: MUTED, fontSize: 11 }} axisLine={false} tickLine={false} />
+            <Tooltip content={<DarkTip />} cursor={{ fill: 'rgba(255,230,0,0.05)' }} />
             {matrix.x.map((key, i) => (
-              <Bar key={key} dataKey={key} fill={PALETTE[i % PALETTE.length]} radius={[0, 4, 4, 0]}>
-                <LabelList dataKey={key} position="right" formatter={(v) => fmt(Number(v ?? 0))}
-                  style={{ fill: INK, fontSize: 11, fontWeight: 600 }} />
+              <Bar key={key} dataKey={key} fill={SERIES[i % SERIES.length]} radius={[0, 2, 2, 0]}>
+                <LabelList dataKey={key} position="right" formatter={(v) => fmt(Number(v ?? 0))} style={{ fill: INK, fontSize: 10, fontWeight: 600 }} />
               </Bar>
             ))}
           </BarChart>
         </ResponsiveContainer>
       </div>
-      <ul className="mt-2 flex flex-wrap gap-4 text-xs text-zinc-400">
+      <ul className="rp-legend rp-legend--row">
         {matrix.x.map((key, i) => (
-          <li key={key} className="flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 rounded-full" style={{ background: PALETTE[i % PALETTE.length] }} />
-            {key}
+          <li key={key}>
+            <span className="rp-legend__swatch" style={{ background: SERIES[i % SERIES.length] }} />
+            <span className="rp-legend__label">{key}</span>
           </li>
         ))}
       </ul>
@@ -224,42 +249,40 @@ function HeatGrid({ heading, matrix }: { heading: string; matrix: Matrix }) {
   const [tip, setTip] = useState<{ x: string; y: string; value: number } | null>(null)
   return (
     <ChartCard title={heading} wide>
-      <div className="overflow-x-auto">
-        <div className="min-w-[640px]">
-          {matrix.y.map((y) => (
-            <div key={y} className="mb-1 grid items-center gap-1" style={{ gridTemplateColumns: `88px repeat(${matrix.x.length}, minmax(0, 1fr))` }}>
-              <div className="truncate pr-2 text-right text-xs text-zinc-400">{y}</div>
-              {matrix.x.map((x) => {
-                const cell = matrix.cells.find((c) => c.x === x && c.y === y)
-                const value = Number(cell?.value || 0)
-                const hot = value / max > 0.55
-                return (
-                  <button key={x} type="button" className="flex h-9 items-center justify-center rounded-sm text-[11px] font-semibold"
-                    style={{ background: heatColor(value / max), color: hot ? '#0f172a' : '#fafafa' }}
-                    onMouseEnter={() => setTip({ x, y, value })}
-                    onMouseLeave={() => setTip(null)}
-                    aria-label={`${y} ${x} ${fmt(value)}`}>
-                    {value ? fmt(value) : '0'}
-                  </button>
-                )
-              })}
-            </div>
-          ))}
-          <div className="mt-2 grid gap-1" style={{ gridTemplateColumns: `88px repeat(${matrix.x.length}, minmax(0, 1fr))` }}>
-            <div />
-            {matrix.x.map((x) => (
-              <div key={x} className="origin-top-left truncate text-[11px] text-zinc-400" style={{ transform: 'rotate(-45deg)', height: 56 }}>
-                {x}
-              </div>
-            ))}
+      <div className="rp-heat">
+        {matrix.y.map((y) => (
+          <div key={y} className="rp-heat__row" style={{ gridTemplateColumns: `96px repeat(${matrix.x.length}, minmax(48px, 1fr))` }}>
+            <div className="rp-heat__y" title={y}>{y}</div>
+            {matrix.x.map((x) => {
+              const value = Number(matrix.cells.find((c) => c.x === x && c.y === y)?.value || 0)
+              const t = value / max
+              const hot = t > 0.65
+              return (
+                <button
+                  key={x}
+                  type="button"
+                  className="rp-heat__cell"
+                  style={{ background: heatColor(t), color: hot ? '#1a1a22' : INK }}
+                  onMouseEnter={() => setTip({ x, y, value })}
+                  onMouseLeave={() => setTip(null)}
+                  aria-label={`${y} ${x} ${fmt(value)}`}
+                >
+                  {fmt(value)}
+                </button>
+              )
+            })}
           </div>
+        ))}
+        <div className="rp-heat__row rp-heat__labels" style={{ gridTemplateColumns: `96px repeat(${matrix.x.length}, minmax(48px, 1fr))` }}>
+          <div />
+          {matrix.x.map((x) => <div key={x} className="rp-heat__x" title={x}>{x}</div>)}
         </div>
       </div>
-      <div className="mt-3 flex items-center gap-3 text-[11px] text-zinc-400">
+      <div className="rp-heat__scale">
         <span>Low</span>
-        <span className="h-2 flex-1 rounded-full" style={{ background: 'linear-gradient(90deg,#0f172a,#0369a1,#059669,#d97706)' }} />
+        <span className="rp-heat__ramp" aria-hidden="true" />
         <span>High · {fmt(max)}</span>
-        {tip ? <span className="ml-auto rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-zinc-50">{tip.y} · {tip.x} · {fmt(tip.value)}</span> : null}
+        {tip ? <span className="rp-heat__tip">{tip.y} · {tip.x} · {fmt(tip.value)}</span> : null}
       </div>
     </ChartCard>
   )
@@ -269,14 +292,14 @@ function ScatterPairs({ heading, rows }: { heading: string; rows: Array<{ dim: s
   const data = rows.map((r, i) => ({ x: i + 1, y: r.value, dim: r.dim }))
   return (
     <ChartCard title={heading}>
-      <div className="h-[280px] w-full">
+      <div className="rp-chart__plot" style={{ height: 220 }}>
         <ResponsiveContainer width="100%" height="100%">
-          <ScatterChart margin={{ top: 12, right: 12, left: 0, bottom: 12 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
-            <XAxis dataKey="x" name="rank" tick={{ fill: MUTED, fontSize: 11 }} />
-            <YAxis dataKey="y" name="value" tick={{ fill: MUTED, fontSize: 11 }} tickFormatter={(v) => fmt(Number(v))} />
+          <ScatterChart margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
+            <CartesianGrid strokeDasharray="2 6" stroke={GRID} />
+            <XAxis dataKey="x" name="rank" tick={{ fill: MUTED, fontSize: 11 }} axisLine={{ stroke: AXIS }} tickLine={false} />
+            <YAxis dataKey="y" name="value" tick={{ fill: MUTED, fontSize: 11 }} axisLine={false} tickLine={false} width={44} tickFormatter={(v) => fmt(Number(v))} />
             <Tooltip cursor={{ strokeDasharray: '3 3' }} content={<DarkTip />} />
-            <Scatter data={data} fill="#34d399" />
+            <Scatter data={data} fill={SINGLE} />
           </ScatterChart>
         </ResponsiveContainer>
       </div>
@@ -284,7 +307,21 @@ function ScatterPairs({ heading, rows }: { heading: string; rows: Array<{ dim: s
   )
 }
 
-const KPI_ICONS = [DollarSign, Activity, Database, TrendingUp]
+function pickChart(c: ReportSection) {
+  const rows = c.rows || []
+  if (c.chart === 'heatmap') {
+    const matrix = c.matrix || matrixFromRows(rows)
+    if (matrix && matrix.x.length <= 4) return <GroupedBars key={c.section_id} heading={c.heading} matrix={matrix} />
+    if (matrix) return <HeatGrid key={c.section_id} heading={c.heading} matrix={matrix} />
+  }
+  if (c.chart === 'line') return <TrendLine key={c.section_id} heading={c.heading} rows={rows} />
+  if (c.chart === 'bubble') return <ScatterPairs key={c.section_id} heading={c.heading} rows={rows} />
+  if (c.chart === 'donut' || c.chart === 'pie') {
+    if (rows.length <= 3) return <StatusBar key={c.section_id} heading={c.heading} rows={rows} />
+    return <Donut key={c.section_id} heading={c.heading} rows={rows} />
+  }
+  return <StatusBar key={c.section_id} heading={c.heading} rows={rows} />
+}
 
 export function ReportDashboard({
   summary, overview, kpis, sections, insights,
@@ -299,90 +336,86 @@ export function ReportDashboard({
   const tables = sections.filter((s) => s.kind === 'table')
   const [query, setQuery] = useState('')
   const highlights = useMemo(() => {
-    const fromInsights = insights.slice(0, 4)
-    if (fromInsights.length) return fromInsights
-    return summary.split(/(?<=\.)\s+/).filter(Boolean).slice(0, 4)
+    const fromSummary = summary.split(/(?<=\.)\s+/).map((s) => s.trim()).filter(Boolean).slice(0, 3)
+    if (fromSummary.length) return fromSummary
+    return insights.slice(0, 3)
   }, [insights, summary])
 
   return (
-    <div className="space-y-6 text-zinc-50">
-      <section>
-        <p className="text-xs uppercase tracking-wide text-zinc-400">
-          {overview?.dataset} · {overview?.detail}
+    <div className="rp">
+      <header className="rp-meta">
+        <p className="rp-meta__eyebrow">
+          {[overview?.dataset, overview?.detail].filter(Boolean).join(' · ') || 'Report'}
         </p>
-        <p className="mt-1 text-sm text-zinc-400">{overview?.objective}</p>
-      </section>
+        {overview?.objective ? <p className="rp-meta__objective">{overview.objective}</p> : null}
+      </header>
 
-      <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">Executive summary</h2>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {highlights.map((line) => (
-            <div key={line} className="flex gap-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-3 text-sm text-zinc-50">
-              <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-400" />
-              <span>{line}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {kpis.length ? (
-        <section className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
-          {kpis.map((k, i) => {
-            const Icon = KPI_ICONS[i % KPI_ICONS.length]
-            return (
-              <article key={k.label} className="rounded-2xl border border-slate-800 bg-gradient-to-b from-slate-900 to-slate-950 p-4">
-                <Icon size={16} className="text-indigo-300" />
-                <div className="mt-3 text-3xl font-bold tracking-tight">{fmt(k.value)}</div>
-                <div className="mt-1 text-xs text-zinc-400">{k.label}</div>
-              </article>
-            )
-          })}
+      {highlights.length ? (
+        <section className="rp-summary">
+          <h2 className="rp-section-title">Executive summary</h2>
+          <ol className="rp-summary__list">
+            {highlights.map((line, i) => (
+              <li key={line}>
+                <span className="rp-summary__n">0{i + 1}</span>
+                <p>{line}</p>
+              </li>
+            ))}
+          </ol>
         </section>
       ) : null}
 
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {charts.map((c) => {
-          const rows = c.rows || []
-          if (c.chart === 'heatmap') {
-            const matrix = c.matrix || matrixFromRows(rows)
-            if (matrix && matrix.x.length <= 4) return <GroupedBars key={c.section_id} heading={c.heading} matrix={matrix} />
-            if (matrix) return <HeatGrid key={c.section_id} heading={c.heading} matrix={matrix} />
-          }
-          if (c.chart === 'line') return <TrendLine key={c.section_id} heading={c.heading} rows={rows} />
-          if (c.chart === 'bubble') return <ScatterPairs key={c.section_id} heading={c.heading} rows={rows} />
-          if (c.chart === 'donut' || c.chart === 'pie') return <Donut key={c.section_id} heading={c.heading} rows={rows} />
-          return <StatusBar key={c.section_id} heading={c.heading} rows={rows} />
-        })}
-      </section>
+      {kpis.length ? (
+        <section
+          className="rp-kpis"
+          style={{ gridTemplateColumns: `repeat(${Math.min(Math.max(kpis.length, 1), 4)}, minmax(0, 1fr))` }}
+        >
+          {kpis.map((k, i) => (
+            <article key={k.label} className="rp-kpi">
+              <span className="rp-kpi__label">{k.label}</span>
+              <strong className="rp-kpi__value">{fmt(k.value)}</strong>
+              {i === 0 ? <span className="rp-kpi__mark" aria-hidden="true" /> : null}
+            </article>
+          ))}
+        </section>
+      ) : null}
+
+      {charts.length ? (
+        <section className="rp-charts">
+          <h2 className="rp-section-title">Analysis</h2>
+          <div className="rp-charts__grid">{charts.map((c) => pickChart(c))}</div>
+        </section>
+      ) : null}
 
       {tables.map((t) => {
         const body = (t.rows as unknown as Array<Array<string | number>>) || []
         const filtered = body.filter((row) => row.join(' ').toLowerCase().includes(query.toLowerCase()))
         return (
-          <section key={t.section_id}>
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">{t.heading}</h2>
-              <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-zinc-400">
-                <Search size={13} />
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter rows"
-                  className="w-40 bg-transparent text-zinc-50 outline-none placeholder:text-zinc-500" />
+          <section key={t.section_id} className="rp-table-sec">
+            <div className="rp-table-sec__head">
+              <h2 className="rp-section-title">{t.heading}</h2>
+              <label className="rp-filter">
+                <Search size={13} aria-hidden="true" />
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter rows" />
               </label>
             </div>
-            <div className="max-h-80 overflow-auto rounded-xl border border-slate-800">
-              <table className="w-full text-sm">
-                <thead className="sticky top-0 bg-slate-900 text-left text-xs text-zinc-400">
-                  <tr>{(t.columns || []).map((col) => <th key={col} className="px-3 py-2 font-medium">{col}</th>)}</tr>
+            <div className="rp-table-wrap">
+              <table>
+                <thead>
+                  <tr>{(t.columns || []).map((col) => <th key={col}>{col}</th>)}</tr>
                 </thead>
                 <tbody>
                   {filtered.map((row, i) => (
-                    <tr key={i} className="border-t border-slate-800 hover:bg-slate-900">
+                    <tr key={i}>
                       {row.map((v, j) => (
-                        <td key={j} className={`px-3 py-2 ${typeof v === 'number' ? 'text-right tabular-nums' : ''}`}>
+                        <td key={j} className={typeof v === 'number' ? 'num' : undefined}>
                           {typeof v === 'number' ? fmt(v) : v}
                         </td>
                       ))}
                     </tr>
                   ))}
+                  {!filtered.length ? (
+                    <tr><td colSpan={(t.columns || []).length || 1} className="rp-empty">No rows match this filter.</td></tr>
+                  ) : null}
                 </tbody>
               </table>
             </div>
@@ -391,12 +424,12 @@ export function ReportDashboard({
       })}
 
       {insights.length ? (
-        <section>
-          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">Business insights</h2>
-          <ul className="space-y-2">
+        <section className="rp-insights">
+          <h2 className="rp-section-title">Business insights</h2>
+          <ul>
             {insights.map((line, i) => (
-              <li key={line} className="flex gap-2 text-sm text-zinc-50">
-                {i % 2 ? <TrendingUp size={15} className="mt-0.5 text-sky-400" /> : <CheckCircle2 size={15} className="mt-0.5 text-emerald-400" />}
+              <li key={line}>
+                {i % 2 ? <TrendingUp size={15} aria-hidden="true" /> : <CheckCircle2 size={15} aria-hidden="true" />}
                 <span>{line}</span>
               </li>
             ))}
