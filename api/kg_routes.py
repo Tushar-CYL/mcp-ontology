@@ -30,6 +30,8 @@ def register(app, platform, error) -> None:
     def guard(fn):
         try:
             return fn()
+        except PermissionError as exc:
+            raise error(403, "Forbidden", str(exc)) from exc
         except kg.GraphError as exc:
             raise error(400, "GraphError", str(exc)) from exc
         except KeyError as exc:
@@ -82,18 +84,91 @@ def register(app, platform, error) -> None:
 
         from fastapi.responses import StreamingResponse
 
+        from api import auth as api_auth
         from knowledge_graph.kg_resolve import resolve_steps
+        from ontology import rbac
+        from ontology import registry as reg
 
         layer = platform(request).layer
+        email = api_auth.user_from(request)
+        try:
+            reg.require_access(layer.graph, oid, email)
+            rbac.require(layer.graph, oid, email, "resolve_graph")
+        except PermissionError as exc:
+            raise error(403, "Forbidden", str(exc)) from exc
+        except KeyError as exc:
+            raise error(404, "NotFound", str(exc).strip("'\"")) from exc
 
         def stream():
             try:
-                for step in resolve_steps(layer, oid):
+                for step in resolve_steps(layer, oid, decided_by=email or "reviewer"):
                     yield f"data: {_json.dumps(step, default=str)}\n\n"
             except Exception as exc:  # noqa: BLE001
                 yield f"data: {_json.dumps({'type': 'error', 'text': str(exc)[:200]})}\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.get("/api/kg/{oid}/same-as")
+    def kg_same_as_list(oid: str, request: Request,
+                        thing: str | None = None,
+                        status: str | None = Query("approved", max_length=40)):
+        """Approved (or proposed) same-as pairs that stick across layers."""
+        from knowledge_graph import same_as as sa
+        g = platform(request).layer.graph
+        return {"ontology": oid, "pairs": guard(lambda: sa.pairs(g, oid, thing=thing, status=status))}
+
+    @app.get("/api/kg/{oid}/same-as/explain")
+    def kg_same_as_explain(oid: str, request: Request,
+                           thing: str = Query(..., max_length=200),
+                           key: str = Query(..., max_length=500)):
+        from knowledge_graph import same_as as sa
+        g = platform(request).layer.graph
+        return guard(lambda: sa.explain(g, oid, thing, key))
+
+    @app.post("/api/kg/{oid}/same-as")
+    async def kg_same_as_decide(oid: str, request: Request):
+        """Propose or approve/reject a same-as pair (human gate)."""
+        from api import auth as api_auth
+        from knowledge_graph import same_as as sa
+        from ontology import rbac
+        from ontology import registry as reg
+        body = await request.json()
+        thing = str(body.get("thing") or "").strip()
+        a_key = str(body.get("a_key") or "").strip()
+        b_key = str(body.get("b_key") or "").strip()
+        action = str(body.get("action") or "approve").strip().lower()
+        email = api_auth.user_from(request)
+        who = str(body.get("decided_by") or email or "reviewer").strip() or "reviewer"
+        if not thing or not a_key or not b_key:
+            raise error(400, "BadRequest", "thing, a_key and b_key are required")
+        g = platform(request).layer.graph
+
+        def run():
+            reg.require_access(g, oid, email)
+            if action == "propose":
+                rbac.require(g, oid, email, "edit")
+                out = sa.propose(g, oid, thing, a_key, b_key,
+                                 method=str(body.get("method") or "manual"),
+                                 confidence=float(body.get("confidence") or 1.0))
+            elif action in ("approve", "reject"):
+                rbac.require(g, oid, email, "approve_same_as")
+                n = sa.decide(g, oid, thing, a_key, b_key,
+                              approve=(action == "approve"), decided_by=who)
+                out = {"updated": n, "action": action,
+                       "explain": sa.explain(g, oid, thing, a_key)}
+            else:
+                raise ValueError("action must be propose, approve or reject")
+            # Same-as changes overview unique counts; drop cached layer reads.
+            from ontology import cache
+            cache.forget()
+            return out
+
+        try:
+            return guard(run)
+        except PermissionError as exc:
+            raise error(403, "Forbidden", str(exc)) from exc
+        except ValueError as exc:
+            raise error(400, "BadRequest", str(exc)) from exc
 
     @app.get("/api/kg/{oid}/sample")
     def kg_sample(oid: str, request: Request):

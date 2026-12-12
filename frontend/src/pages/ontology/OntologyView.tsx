@@ -2,12 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
-  ArrowRight, Check, ChevronLeft, CircleCheck, CircleDashed, Filter, KeyRound,
-  Link2, List, Lock, MessageSquare, Pencil, Plus, Search, TriangleAlert, X,
+  ArrowRight, Check, ChevronLeft, CircleCheck, CircleDashed, KeyRound,
+  Link2, List, Lock, MessageSquare, Pencil, Plus, Search, ShieldCheck, TriangleAlert, X,
 } from 'lucide-react'
 import { api, describeError } from '../../api/client'
-import type { OntoCheck, OntoField, OntoThing, OntoView as View } from '../../api/types'
+import type {
+  OntoCheck, OntoDrySuggestion, OntoField, OntoInterface, OntoThing, OntoView as View,
+} from '../../api/types'
 import { Button } from '../../components/Button'
+import { DrawerClose } from '../../components/DrawerClose'
+import { ProvenanceDrawer, type Evidence } from '../../components/ProvenanceDrawer'
+import { evidenceForField, evidenceForLink, evidenceForThing } from '../../components/provenanceBuilders'
 import { useToast } from '../../context/ToastContext'
 import { cx } from '../../utils/cx'
 import {
@@ -24,13 +29,13 @@ const CHECK_ICON: Record<OntoCheck, typeof CircleCheck> = {
 }
 
 /** The ontology: overview (things and fields), map, and how to use it. */
-export function OntologyView({ view, tab, onTab, onChange,
-  oid, others = [], onSwitch, onNew, onAll }: {
+export function OntologyView({ view, tab, onTab, onChange, onNew, onAll }: {
   view: View
   tab: Tab
   onTab: (tab: Tab) => void
   onChange: (next?: View) => void
   onDeleted: () => void
+  /** Kept for callers; dataset switch lives in AppShell. */
   oid?: string
   others?: Array<{ id: string; name: string }>
   onSwitch?: (id: string) => void
@@ -43,7 +48,13 @@ export function OntologyView({ view, tab, onTab, onChange,
   const [askOpen, setAskOpen] = useState(false)
   const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null)
   const [countHost, setCountHost] = useState<HTMLDivElement | null>(null)
+  const [topHost, setTopHost] = useState<HTMLElement | null>(null)
   const showListTools = tab === 'overview' && !selected
+
+  useEffect(() => {
+    setTopHost(document.getElementById('topbar-workspace'))
+    return () => setTopHost(null)
+  }, [])
 
   /** Open the right-side ask drawer (same pattern as Context). */
   const openAsk = (question?: string) => {
@@ -52,32 +63,30 @@ export function OntologyView({ view, tab, onTab, onChange,
   }
 
   const locked = tab === 'overview' || tab === 'map'
+  // Dataset switch lives in AppShell; this slot is term count / search / filter / All / New.
+  const toolbar = (
+    <div className="onto-toolbar onto-toolbar--topbar">
+      <div
+        className="onto-toolbar__count"
+        ref={setCountHost}
+        hidden={!showListTools}
+        aria-hidden={!showListTools}
+      />
+      <div
+        className="onto-toolbar__tools"
+        ref={setToolsHost}
+        hidden={!showListTools}
+        aria-hidden={!showListTools}
+      />
+      {onAll ? <Button variant="ghost" size="sm" icon={<List size={14} />} onClick={onAll}>All</Button> : null}
+      {onNew ? <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={onNew}>New</Button> : null}
+    </div>
+  )
+
   // Overview / Map live in the Ontology side-nav — no duplicate top tabs.
   return (
     <div className={cx('onto', locked ? 'onto--locked' : 'onto--scroll')}>
-      <div className="onto-toolbar">
-        {others.length > 1 && oid && onSwitch ? (
-          <select className="input input--sm" value={oid} aria-label="Switch ontology"
-            onChange={(e) => onSwitch(e.target.value)}>
-            {others.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-          </select>
-        ) : <strong className="onto-toolbar__name">{view.name}</strong>}
-        <div
-          className="onto-toolbar__count"
-          ref={setCountHost}
-          hidden={!showListTools}
-          aria-hidden={!showListTools}
-        />
-        <span className="onto-toolbar__spacer" />
-        <div
-          className="onto-toolbar__tools"
-          ref={setToolsHost}
-          hidden={!showListTools}
-          aria-hidden={!showListTools}
-        />
-        {onAll ? <Button variant="ghost" size="sm" icon={<List size={14} />} onClick={onAll}>All</Button> : null}
-        {onNew ? <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={onNew}>New</Button> : null}
-      </div>
+      {topHost ? createPortal(toolbar, topHost) : null}
       <div className="onto-shell">
         <div className="onto-shell__main">
           {tab === 'overview' ? (
@@ -113,9 +122,7 @@ export function OntologyView({ view, tab, onTab, onChange,
           <aside className="cx-ask-drawer cx-ask-drawer--right" role="dialog" aria-modal="true" aria-label="Ask about ontology">
             <header className="cx-ask-drawer__head">
               <strong>Ask · Ontology</strong>
-              <button type="button" aria-label="Close" onClick={() => setAskOpen(false)}>
-                <X size={16} />
-              </button>
+              <DrawerClose onClose={() => setAskOpen(false)} />
             </header>
             <div className="cx-ask-drawer__body">
               <OntologyAssistant
@@ -153,7 +160,8 @@ function Explorer({ view, selected, onSelect, onlyConflicts, onOnlyConflicts, on
       <div className="onto-fill" hidden={picked != null}>
         <ThingList view={view} onOpen={(hit) => onSelect(hit.id)} onAskAbout={onAskAbout}
           toolsHost={picked == null ? toolsHost : null}
-          countHost={picked == null ? countHost : null} />
+          countHost={picked == null ? countHost : null}
+          onChange={onChange} />
       </div>
       {picked ? (
         <div className="onto-page onto-page--scroll">
@@ -169,50 +177,47 @@ function Explorer({ view, selected, onSelect, onlyConflicts, onOnlyConflicts, on
   )
 }
 
-function ThingList({ view, onOpen, onAskAbout, toolsHost, countHost }: {
+function ThingList({ view, onOpen, onAskAbout, toolsHost, countHost, onChange }: {
   view: View
   onOpen: (hit: Hit) => void
   onAskAbout?: (q: string) => void
   toolsHost?: HTMLDivElement | null
   countHost?: HTMLDivElement | null
+  onChange: (next?: View) => void
 }) {
   const navigate = useNavigate()
+  const toast = useToast()
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
-  const [filterOpen, setFilterOpen] = useState(false)
-  const [inDescription, setInDescription] = useState(true)
-  const [objects, setObjects] = useState<Set<string>>(() => new Set(OBJECT_FILTERS))
   const [chip, setChip] = useState<'All' | HitKind>('All')
-  const roles = [...new Set(view.things.flatMap((thing) => thing.fields.map((field) => field.role_label).filter(Boolean)))]
-  const tagOptions = ['Blanks', ...roles]
-  const [tags, setTags] = useState<Set<string>>(() => new Set(tagOptions))
-  const dataOptions = [...new Set(view.sources.length ? view.sources : [view.name])]
-  const [dataOn, setDataOn] = useState<Set<string>>(() => new Set(dataOptions))
-  const [draftObjects, setDraftObjects] = useState<Set<string>>(() => new Set(OBJECT_FILTERS))
-  const [draftTags, setDraftTags] = useState<Set<string>>(() => new Set(tagOptions))
-  const [draftDataOn, setDraftDataOn] = useState<Set<string>>(() => new Set(dataOptions))
-  const [draftInDescription, setDraftInDescription] = useState(true)
+  const [ifaceFilter, setIfaceFilter] = useState<string | null>(null)
+  const [newIface, setNewIface] = useState('')
+  const [ifaceBusy, setIfaceBusy] = useState(false)
+  const [dryTips, setDryTips] = useState<OntoDrySuggestion[]>([])
+  const [dryBusy, setDryBusy] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<OntoInterface | null>(null)
   const searchBox = useRef<HTMLDivElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    setTags(new Set(['Blanks', ...roles]))
-    setDataOn(new Set(view.sources.length ? view.sources : [view.name]))
-  }, [view.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const interfaces = view.interfaces || []
   useEffect(() => {
     if (searchOpen) searchInput.current?.focus()
   }, [searchOpen])
   useEffect(() => {
-    if (!searchOpen && !filterOpen) return
+    let cancelled = false
+    api.ontoDrySuggestions(view.id)
+      .then((r) => { if (!cancelled) setDryTips(r.suggestions || []) })
+      .catch(() => { if (!cancelled) setDryTips([]) })
+    return () => { cancelled = true }
+  }, [view.id, view.version, view.summary?.interfaces, view.things.length])
+  useEffect(() => {
+    if (!searchOpen) return
     const close = (event: MouseEvent) => {
       const t = event.target as Node
-      if (searchOpen && searchBox.current && !searchBox.current.contains(t)) setSearchOpen(false)
+      if (searchBox.current && !searchBox.current.contains(t)) setSearchOpen(false)
     }
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setSearchOpen(false)
-        setFilterOpen(false)
-      }
+      if (event.key === 'Escape') setSearchOpen(false)
     }
     document.addEventListener('mousedown', close)
     document.addEventListener('keydown', onKey)
@@ -220,59 +225,108 @@ function ThingList({ view, onOpen, onAskAbout, toolsHost, countHost }: {
       document.removeEventListener('mousedown', close)
       document.removeEventListener('keydown', onKey)
     }
-  }, [searchOpen, filterOpen])
+  }, [searchOpen])
   const needle = query.trim().toLowerCase()
   const searching = needle.length > 0
-  const termsOnly = objects.size === 1 && objects.has('Terms')
-  const showAllTerms = termsOnly || chip === 'Terms'
-  const allowsData = (thing: OntoThing) => {
-    if (!dataOn.size) return false
-    if (dataOn.size >= dataOptions.length) return true
-    return [...dataOn].some((source) => thing.tables.some((table) => table.includes(source)) || source === view.name)
-  }
-  const allowsTags = (thing: OntoThing) => {
-    if (!tags.size) return false
-    if (tags.size >= tagOptions.length) return true
-    const thingTags = [...new Set(thing.fields.map((field) => field.role_label).filter(Boolean))]
-    return (tags.has('Blanks') && thingTags.length === 0) || thingTags.some((tag) => tags.has(tag))
-  }
+  const showAllTerms = chip === 'Terms'
   const textHit = (title: string, body: string) => {
     if (!needle) return true
     if (title.toLowerCase().includes(needle)) return true
-    return inDescription && body.toLowerCase().includes(needle)
+    return body.toLowerCase().includes(needle)
   }
-  const termPool = view.things.filter((thing) => allowsData(thing) && allowsTags(thing))
-  // Terms = every business card (9). Selecting Terms must not shrink that list.
+  const termPool = ifaceFilter
+    ? view.things.filter((t) => (t.implements || []).includes(ifaceFilter))
+    : view.things
   const showCards = !searching || showAllTerms
   const things = termPool.filter((thing) => {
     if (showAllTerms) return true
-    if (!objects.has('Terms') && !searching) {
-      return (objects.has('Column Attributes') && thing.fields.length)
-        || (objects.has('Tables') && thing.tables.length)
-        || (objects.has('Links') && view.links.some((link) => link.from_thing === thing.name || link.to_thing === thing.name))
-        || (objects.has('SQL Attributes') && view.calculations.some((calc) => calc.thing === thing.name))
-        || (objects.has('Columns') && thing.fields.length)
-    }
-    if (!searching) return objects.has('Terms') || objects.size === OBJECT_FILTERS.length
+    if (!searching) return true
     return textHit(thing.name, thing.description)
   })
+
+  const createInterface = async () => {
+    const name = newIface.trim()
+    if (!name) return
+    setIfaceBusy(true)
+    try {
+      onChange(await api.ontoCreateInterface(view.id, { name }))
+      setNewIface('')
+    } catch (e) {
+      toast.push({ title: 'Interface not created', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setIfaceBusy(false)
+    }
+  }
+
+  const toggleLock = async (iface: OntoInterface) => {
+    setIfaceBusy(true)
+    try {
+      onChange(await api.ontoLockInterface(view.id, iface.key, !iface.locked))
+    } catch (e) {
+      toast.push({ title: 'Lock failed', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setIfaceBusy(false)
+    }
+  }
+
+  const askDeleteInterface = (iface: OntoInterface) => {
+    if (iface.locked) {
+      toast.push({ title: 'Unlock first', message: `“${iface.name}” is locked. Unlock it, then delete.`, tone: 'error' })
+      return
+    }
+    setPendingDelete(iface)
+  }
+
+  const confirmDeleteInterface = async () => {
+    const iface = pendingDelete
+    if (!iface) return
+    setIfaceBusy(true)
+    try {
+      onChange(await api.ontoDeleteInterface(view.id, iface.key))
+      if (ifaceFilter === iface.key) setIfaceFilter(null)
+      setPendingDelete(null)
+      toast.push({ title: `Deleted “${iface.name}”`, tone: 'success' })
+    } catch (e) {
+      toast.push({ title: 'Not deleted', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setIfaceBusy(false)
+    }
+  }
+
+  const applyDry = async (tip: OntoDrySuggestion) => {
+    if (tip.kind !== 'interface' || !tip.proposed_interface) return
+    setDryBusy(true)
+    try {
+      onChange(await api.ontoDryApply(view.id, {
+        name: tip.proposed_interface,
+        things: tip.things.map((t) => t.key),
+        properties: tip.shared_fields.slice(0, 12),
+      }))
+      setDryTips((prev) => prev.filter((t) => t.id !== tip.id))
+    } catch (e) {
+      toast.push({ title: 'Could not create interface', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setDryBusy(false)
+    }
+  }
   const allHits = (() => {
-    if (!searching || !dataOn.size || !tags.size || !objects.size) return [] as Hit[]
+    if (!searching) return [] as Hit[]
     const out: Hit[] = []
     const seen = new Set<string>()
     for (const thing of view.things) {
-      if (!allowsData(thing) || !allowsTags(thing)) continue
       const add = (hit: Hit) => {
-        if (seen.has(hit.id) || !textHit(hit.title, hit.body) || !objects.has(hit.kind)) return
+        if (seen.has(hit.id) || !textHit(hit.title, hit.body)) return
         seen.add(hit.id)
         out.push(hit)
       }
-      if (objects.has('Terms')) add({ id: `term:${thing.key}`, kind: 'Terms', title: thing.name, body: thing.description, path: '', thing: thing.key })
-      if (objects.has('Tables')) for (const table of thing.tables) add({ id: `table:${table}`, kind: 'Tables', title: table.split('.').pop() || table, body: '', path: table, thing: thing.key })
-      if (objects.has('Column Attributes')) for (const field of thing.fields) add({ id: `attr:${field.key}`, kind: 'Column Attributes', title: field.label || field.column, body: field.meaning, path: `Term: ${thing.name}`, thing: thing.key })
-      if (objects.has('Columns')) for (const field of thing.fields) add({ id: `col:${field.key}`, kind: 'Columns', title: field.column, body: field.meaning, path: field.table || thing.tables[0] || '', thing: thing.key })
-      if (objects.has('Links')) for (const link of view.links) if (link.from_thing === thing.name) add({ id: `link:${link.key}`, kind: 'Links', title: link.label, body: `${link.from} = ${link.to}`, path: link.to_thing, thing: thing.key })
-      if (objects.has('SQL Attributes')) for (const calc of view.calculations) if (calc.thing === thing.name) add({ id: `sql:${thing.key}:${calc.name || 'measure'}`, kind: 'SQL Attributes', title: calc.name || 'measure', body: calc.description || '', path: thing.name, thing: thing.key })
+      add({ id: `term:${thing.key}`, kind: 'Terms', title: thing.name, body: thing.description, path: '', thing: thing.key })
+      for (const table of thing.tables) add({ id: `table:${table}`, kind: 'Tables', title: table.split('.').pop() || table, body: '', path: table, thing: thing.key })
+      for (const field of thing.fields) {
+        add({ id: `attr:${field.key}`, kind: 'Column Attributes', title: field.label || field.column, body: field.meaning, path: `Term: ${thing.name}`, thing: thing.key })
+        add({ id: `col:${field.key}`, kind: 'Columns', title: field.column, body: field.meaning, path: field.table || thing.tables[0] || '', thing: thing.key })
+      }
+      for (const link of view.links) if (link.from_thing === thing.name) add({ id: `link:${link.key}`, kind: 'Links', title: link.label, body: `${link.from} = ${link.to}`, path: link.to_thing, thing: thing.key })
+      for (const calc of view.calculations) if (calc.thing === thing.name) add({ id: `sql:${thing.key}:${calc.name || 'measure'}`, kind: 'SQL Attributes', title: calc.name || 'measure', body: calc.description || '', path: thing.name, thing: thing.key })
     }
     return out
   })()
@@ -284,50 +338,11 @@ function ThingList({ view, onOpen, onAskAbout, toolsHost, countHost }: {
         : allHits.filter((hit) => hit.kind === kind).length
       return [kind, count] as const
     })
-    .filter((row) => objects.has(row[0]) && row[1] > 0)
+    .filter((row) => row[1] > 0)
   const linkCount = (name: string) => view.links.filter((l) => l.from_thing === name || l.to_thing === name).length
   const relatedCount = (name: string) => {
     const r = relatedThings(view.links, name)
     return r.direct.length + r.indirect.length
-  }
-  const filtersActive = objects.size < OBJECT_FILTERS.length
-    || tags.size < tagOptions.length
-    || dataOn.size < dataOptions.length
-    || !inDescription
-  const openFilters = () => {
-    setDraftObjects(new Set(objects))
-    setDraftTags(new Set(tags))
-    setDraftDataOn(new Set(dataOn))
-    setDraftInDescription(inDescription)
-    setSearchOpen(false)
-    setFilterOpen(true)
-  }
-  const applyFilters = () => {
-    setObjects(new Set(draftObjects))
-    setTags(new Set(draftTags))
-    setDataOn(new Set(draftDataOn))
-    setInDescription(draftInDescription)
-    setChip('All')
-    if (draftObjects.size === 1 && draftObjects.has('Terms')) {
-      setDraft('')
-      setQuery('')
-    }
-    setFilterOpen(false)
-  }
-  const resetAll = () => {
-    setDraft('')
-    setQuery('')
-    setChip('All')
-    setObjects(new Set(OBJECT_FILTERS))
-    setTags(new Set(tagOptions))
-    setDataOn(new Set(dataOptions))
-    setInDescription(true)
-    setDraftObjects(new Set(OBJECT_FILTERS))
-    setDraftTags(new Set(tagOptions))
-    setDraftDataOn(new Set(dataOptions))
-    setDraftInDescription(true)
-    setFilterOpen(false)
-    setSearchOpen(false)
   }
   const runSearch = () => {
     setQuery(draft.trim())
@@ -360,16 +375,10 @@ function ThingList({ view, onOpen, onAskAbout, toolsHost, countHost }: {
       ) : (
         <button type="button" className={cx('term-icon-btn', searching && 'is-on')}
           aria-label="Search" aria-expanded={false}
-          onClick={() => { setFilterOpen(false); setSearchOpen(true) }}>
+          onClick={() => setSearchOpen(true)}>
           <Search size={16} />
         </button>
       )}
-      <button type="button" className={cx('term-icon-btn', (filterOpen || filtersActive) && 'is-on')}
-        aria-label="Filters" aria-expanded={filterOpen}
-        onClick={() => { if (filterOpen) setFilterOpen(false); else { setSearchOpen(false); openFilters() } }}>
-        <Filter size={16} />
-        {filtersActive ? <span className="term-icon-btn__dot" aria-hidden="true" /> : null}
-      </button>
     </div>
   )
 
@@ -397,39 +406,112 @@ function ThingList({ view, onOpen, onAskAbout, toolsHost, countHost }: {
           </div>
         </div>
       ) : null}
-      {filterOpen ? createPortal(
-        <div className="term-filter-modal" role="presentation"
-          onMouseDown={(e) => { if (e.target === e.currentTarget) setFilterOpen(false) }}>
-          <div className="term-filter-modal__card" role="dialog" aria-label="Filters" aria-modal="true"
-            onMouseDown={(e) => e.stopPropagation()}>
-            <header className="term-filter__head">
-              <strong>Filters</strong>
-              <button type="button" aria-label="Close filters" onClick={() => setFilterOpen(false)}>
-                <X size={16} />
-              </button>
-            </header>
-            <div className="term-filter__body">
-              <FilterSection label="Objects" options={[...OBJECT_FILTERS]}
-                selected={draftObjects} onChange={setDraftObjects} />
-              <FilterSection label="Tags" options={tagOptions}
-                selected={draftTags} onChange={setDraftTags} searchable />
-              <FilterSection label="Data" options={dataOptions}
-                selected={draftDataOn} onChange={setDraftDataOn} />
-              <label className="term-filters__desc">
-                <input type="checkbox" checked={draftInDescription}
-                  onChange={(e) => setDraftInDescription(e.target.checked)} />
-                Search in description
-              </label>
-            </div>
-            <footer className="term-filter__foot">
-              <Button type="button" size="sm" variant="ghost" onClick={resetAll}>Reset</Button>
-              <Button type="button" size="sm" variant="primary" onClick={applyFilters}>Apply</Button>
-            </footer>
-          </div>
-        </div>,
-        document.body,
-      ) : null}
       <div className="onto-page__scroll">
+        {!searching ? (
+          <div className="iface-bar" aria-label="Interfaces">
+            <div className="iface-bar__head">
+              <h3>Interfaces <span className="tcard__count">{interfaces.length}</span></h3>
+              <p className="muted">Shared contracts — filter terms by what they implement.</p>
+            </div>
+            <div className="tchips">
+              <button type="button" className={cx('tchip', !ifaceFilter && 'is-on')}
+                onClick={() => setIfaceFilter(null)}>All terms</button>
+              {interfaces.map((iface) => (
+                <span key={iface.key}
+                  className={cx('tchip', 'tchip--iface', ifaceFilter === iface.key && 'is-on')}>
+                  <button type="button" className="tchip__label"
+                    title={iface.description || iface.name}
+                    onClick={() => setIfaceFilter(ifaceFilter === iface.key ? null : iface.key)}>
+                    {iface.name}
+                    {iface.locked ? <Lock size={11} aria-label="locked" /> : null}
+                    <span className="tcard__count">{iface.implements.length}</span>
+                  </button>
+                  <button type="button" aria-label={`Delete ${iface.name}`}
+                    title={iface.locked ? 'Unlock before deleting' : `Delete ${iface.name}`}
+                    disabled={ifaceBusy || iface.locked}
+                    onClick={(e) => { e.stopPropagation(); askDeleteInterface(iface) }}>
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+            {pendingDelete ? createPortal(
+              <div className="api-pop api-pop--error iface-delete-pop" role="alertdialog"
+                aria-labelledby="iface-del-title" aria-describedby="iface-del-msg">
+                <span className="api-pop__dot" aria-hidden="true" />
+                <div className="api-pop__body">
+                  <strong id="iface-del-title">Delete “{pendingDelete.name}”?</strong>
+                  <p id="iface-del-msg">
+                    {pendingDelete.implements.length
+                      ? `Also unlinks ${pendingDelete.implements.length} term${pendingDelete.implements.length === 1 ? '' : 's'}.`
+                      : 'This removes the shared contract.'}
+                  </p>
+                  <div className="iface-delete-pop__actions">
+                    <Button size="sm" variant="ghost" disabled={ifaceBusy}
+                      onClick={() => setPendingDelete(null)}>Cancel</Button>
+                    <Button size="sm" variant="danger" loading={ifaceBusy}
+                      onClick={() => void confirmDeleteInterface()}>Delete</Button>
+                  </div>
+                </div>
+                <button type="button" className="api-pop__x" aria-label="Close"
+                  onClick={() => setPendingDelete(null)}>
+                  <X size={14} />
+                </button>
+              </div>,
+              document.body,
+            ) : null}
+            <form className="iface-bar__create"
+              onSubmit={(e) => { e.preventDefault(); void createInterface() }}>
+              <input className="input" value={newIface} placeholder="New interface name…"
+                aria-label="New interface name"
+                onChange={(e) => setNewIface(e.target.value)} />
+              <Button size="sm" variant="primary" loading={ifaceBusy} type="submit"
+                icon={<Plus size={14} />} disabled={!newIface.trim()}>
+                Define
+              </Button>
+              {ifaceFilter ? (
+                <Button size="sm" variant="ghost" loading={ifaceBusy}
+                  icon={<Lock size={14} />}
+                  onClick={() => {
+                    const iface = interfaces.find((i) => i.key === ifaceFilter)
+                    if (iface) void toggleLock(iface)
+                  }}>
+                  {interfaces.find((i) => i.key === ifaceFilter)?.locked ? 'Unlock' : 'Lock'}
+                </Button>
+              ) : null}
+            </form>
+            {dryTips.length ? (
+              <div className="dry-tips" aria-label="DRY suggestions">
+                <p className="tcard__sub">DRY suggestions</p>
+                {dryTips.slice(0, 4).map((tip) => (
+                  <div key={tip.id} className="dry-tip">
+                    <div>
+                      <strong>
+                        {tip.kind === 'interface'
+                          ? `Interface · ${tip.proposed_interface}`
+                          : 'Merge lookalikes'}
+                      </strong>
+                      <span className="muted"> · {Math.round(tip.score * 100)}% match</span>
+                      <p>{tip.reason}</p>
+                      <p className="muted">
+                        {tip.things.map((t) => t.name).join(' · ')}
+                        {tip.shared_fields.length
+                          ? ` — shared: ${tip.shared_fields.slice(0, 6).join(', ')}`
+                          : ''}
+                      </p>
+                    </div>
+                    {tip.kind === 'interface' && tip.proposed_interface ? (
+                      <Button size="sm" variant="primary" loading={dryBusy}
+                        onClick={() => void applyDry(tip)}>
+                        Create interface
+                      </Button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {showCards ? (
           <div className="tlist">
             {things.map((t) => {
@@ -648,6 +730,7 @@ export function ColumnPage({ view, thing, field, attribute, onChange }: {
 }) {
   const toast = useToast()
   const [certBusy, setCertBusy] = useState(false)
+  const [evidence, setEvidence] = useState<Evidence | null>(null)
   const place = placeOf(field.table || thing.tables[0] || thing.name, view.sources[0] || view.name)
   const position = Math.max(1, thing.fields.findIndex((item) => item.key === field.key) + 1)
   const toggleCertify = async () => {
@@ -672,12 +755,18 @@ export function ColumnPage({ view, thing, field, attribute, onChange }: {
       <div className="tcard">
         <div className="tcard__head">
           <h3>Information</h3>
-          {onChange ? (
-            <Button size="sm" variant={field.certified ? 'ghost' : 'primary'} loading={certBusy}
-              onClick={toggleCertify}>
-              {field.certified ? 'Uncertify' : 'Certify attribute'}
+          <div className="term__actions">
+            <Button size="sm" variant="ghost" icon={<ShieldCheck size={14} />}
+              onClick={() => setEvidence(evidenceForField(field, thing.name))}>
+              Why trust
             </Button>
-          ) : null}
+            {onChange ? (
+              <Button size="sm" variant={field.certified ? 'ghost' : 'primary'} loading={certBusy}
+                onClick={toggleCertify}>
+                {field.certified ? 'Uncertify' : 'Certify attribute'}
+              </Button>
+            ) : null}
+          </div>
         </div>
         <div className="catalog__facts">
           <div><span>{attribute ? 'Attribute' : 'Column'}</span><strong>{attribute ? field.label : field.column}</strong></div>
@@ -694,6 +783,7 @@ export function ColumnPage({ view, thing, field, attribute, onChange }: {
       {field.links_to ? <p>Links to {field.links_to}</p> : null}
       {field.personal ? <p>Personal data: {field.personal}</p> : null}
       <p className="muted">Database {place.database} · schema {place.schema}</p>
+      <ProvenanceDrawer evidence={evidence} onClose={() => setEvidence(null)} />
     </section>
   )
 }
@@ -719,6 +809,9 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
   const [sqlDesc, setSqlDesc] = useState('')
   const [sqlBusy, setSqlBusy] = useState(false)
   const [certBusy, setCertBusy] = useState(false)
+  const [ifaceBusy, setIfaceBusy] = useState(false)
+  const [addIface, setAddIface] = useState('')
+  const [evidence, setEvidence] = useState<Evidence | null>(null)
   const fields = filterFields(thing.fields, query, onlyConflicts)
   const links = view.links.filter((l) => l.from_thing === thing.name || l.to_thing === thing.name)
   const calcs = view.calculations.filter((c) => c.thing === thing.name || c.thing_key === thing.key)
@@ -732,6 +825,9 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
     : disagrees ? { label: `${disagrees} need a look`, cls: 'is-bad' }
       : todo ? { label: `${todo} to check`, cls: 'is-warn' }
         : { label: 'Confirmed by the data', cls: 'is-ok' }
+  const allIfaces = view.interfaces || []
+  const thingIfaces = allIfaces.filter((i) => (thing.implements || []).includes(i.key))
+  const availableIfaces = allIfaces.filter((i) => !(thing.implements || []).includes(i.key))
 
   const saveThing = async () => {
     try {
@@ -749,6 +845,28 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
       toast.push({ title: 'Certify failed', message: describeError(e).message, tone: 'error' })
     } finally {
       setCertBusy(false)
+    }
+  }
+  const implementIface = async (key: string) => {
+    if (!key) return
+    setIfaceBusy(true)
+    try {
+      onChange(await api.ontoImplementInterface(view.id, thing.key, key))
+      setAddIface('')
+    } catch (e) {
+      toast.push({ title: 'Implement failed', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setIfaceBusy(false)
+    }
+  }
+  const removeIface = async (key: string) => {
+    setIfaceBusy(true)
+    try {
+      onChange(await api.ontoRemoveImplement(view.id, thing.key, key))
+    } catch (e) {
+      toast.push({ title: 'Remove failed', message: describeError(e).message, tone: 'error' })
+    } finally {
+      setIfaceBusy(false)
     }
   }
 
@@ -783,6 +901,10 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
           ) : (
             <Button size="sm" variant="primary" icon={<Pencil size={14} />} onClick={() => setRenaming(true)}>Edit</Button>
           )}
+          <Button size="sm" variant="ghost" icon={<ShieldCheck size={14} />}
+            onClick={() => setEvidence(evidenceForThing(thing, view.name))}>
+            Why trust
+          </Button>
           <Button size="sm" variant={thing.certified ? 'ghost' : 'primary'} loading={certBusy}
             onClick={toggleCertify}>
             {thing.certified ? 'Uncertify' : 'Certify term'}
@@ -807,6 +929,43 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
           <div className="tcard">
             <div className="tcard__head"><h3>Synonyms</h3></div>
             <p className="term__desc muted">None</p>
+          </div>
+
+          <div className="tcard">
+            <div className="tcard__head">
+              <h3>Implements <span className="tcard__count">{thingIfaces.length}</span></h3>
+            </div>
+            {thingIfaces.length ? (
+              <div className="tchips">
+                {thingIfaces.map((iface) => (
+                  <span key={iface.key} className="tchip tchip--iface">
+                    {iface.name}
+                    {iface.locked ? <Lock size={11} aria-label="locked" /> : null}
+                    <button type="button" aria-label={`Stop implementing ${iface.name}`}
+                      disabled={ifaceBusy}
+                      onClick={() => void removeIface(iface.key)}>
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="term__desc muted">No interfaces yet — pick one below.</p>
+            )}
+            {availableIfaces.length ? (
+              <form className="iface-bar__create" style={{ marginTop: 12 }}
+                onSubmit={(e) => { e.preventDefault(); void implementIface(addIface) }}>
+                <select className="input" value={addIface} aria-label="Implement interface"
+                  onChange={(e) => setAddIface(e.target.value)}>
+                  <option value="">Implement an interface…</option>
+                  {availableIfaces.map((iface) => (
+                    <option key={iface.key} value={iface.key}>{iface.name}</option>
+                  ))}
+                </select>
+                <Button size="sm" variant="primary" type="submit" loading={ifaceBusy}
+                  disabled={!addIface}>Add</Button>
+              </form>
+            ) : null}
           </div>
 
           <div className="tcard">
@@ -864,8 +1023,9 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
                 <FieldEditor key={f.key} oid={view.id} field={f} roles={view.roles}
                   onDone={(next) => { setEditing(null); if (next) onChange(next) }} />
               ) : (
-                <FieldRow key={f.key} oid={view.id} field={f}
-                  onEdit={() => setEditing(f.key)} onOpen={onOpen} onChange={onChange} />
+                <FieldRow key={f.key} oid={view.id} field={f} thingName={thing.name}
+                  onEdit={() => setEditing(f.key)} onOpen={onOpen} onChange={onChange}
+                  onProvenance={(next) => setEvidence(next)} />
               ))}
               {!fields.length ? <p className="onto-fields__empty">No field matches.</p> : null}
             </div>
@@ -888,6 +1048,9 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
                         {proved ? <span className="onto-pill onto-pill--ok">data-proved</span> : null}
                         {l.match != null ? <span className="onto-pill onto-pill--ok">{matchLabel(l.match)}</span> : null}
                         {l.declared ? <span className="onto-pill">from {l.declared}</span> : null}
+                        <button type="button" className="onto-pill" onClick={() => setEvidence(evidenceForLink(l))}>
+                          Why trust
+                        </button>
                       </p>
                     </div>
                   </li>
@@ -981,7 +1144,7 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
                 setSqlBusy(false)
               }
             }}>
-            <header><h2>Create New SQL Attribute</h2><button type="button" aria-label="Close" onClick={() => setSqlOpen(false)}>×</button></header>
+            <header><h2>Create New SQL Attribute</h2><DrawerClose onClose={() => setSqlOpen(false)} /></header>
             <label>Attribute Name<input className="input" value={sqlName} onChange={(e) => setSqlName(e.target.value)} /></label>
             <label>Description (Optional)<textarea className="input input--area" rows={2} value={sqlDesc} onChange={(e) => setSqlDesc(e.target.value)} /></label>
             <label>SQL<textarea className="input input--area sql-modal__sql" rows={6} placeholder="SELECT ..." value={sqlText} onChange={(e) => setSqlText(e.target.value)} /></label>
@@ -1001,58 +1164,19 @@ function ThingDetail({ view, thing, query, onlyConflicts, onOnlyConflicts, onCha
           </form>
         </div>
       ) : null}
+      <ProvenanceDrawer evidence={evidence} onClose={() => setEvidence(null)} />
     </section>
   )
 }
 
-function FilterSection({ label, options, selected, onChange, searchable = false }: {
-  label: string
-  options: string[]
-  selected: Set<string>
-  onChange: (next: Set<string>) => void
-  searchable?: boolean
-}) {
-  const [q, setQ] = useState('')
-  const all = options.length > 0 && options.every((option) => selected.has(option))
-  const shown = options.filter((option) => option.toLowerCase().includes(q.trim().toLowerCase()))
-  const toggle = (option: string) => {
-    const next = new Set(selected)
-    if (next.has(option)) next.delete(option)
-    else next.add(option)
-    onChange(next)
-  }
-  return (
-    <section className={cx('filter-section', !all && 'is-narrow')}>
-      <header className="filter-section__head">
-        <strong>{label}</strong>
-        <button type="button" onClick={() => onChange(all ? new Set() : new Set(options))}>
-          {all ? 'Deselect all' : 'Select all'}
-        </button>
-      </header>
-      {searchable ? (
-        <input className="input input--sm filter-section__search"
-          placeholder={`Search ${label.toLowerCase()}…`}
-          value={q} onChange={(e) => setQ(e.target.value)} />
-      ) : null}
-      <div className="filter-section__list">
-        {shown.map((option) => (
-          <label key={option}>
-            <input type="checkbox" checked={selected.has(option)} onChange={() => toggle(option)} />
-            {option}
-          </label>
-        ))}
-        {!shown.length ? <p className="filter-section__empty">No options</p> : null}
-      </div>
-    </section>
-  )
-}
-
-function FieldRow({ oid, field, onEdit, onOpen, onChange }: {
+function FieldRow({ oid, field, thingName, onEdit, onOpen, onChange, onProvenance }: {
   oid: string
   field: OntoField
+  thingName: string
   onEdit: () => void
   onOpen: (thing: string) => void
   onChange: (next?: View) => void
+  onProvenance: (next: Evidence) => void
 }) {
   const toast = useToast()
   const [certBusy, setCertBusy] = useState(false)
@@ -1111,6 +1235,10 @@ function FieldRow({ oid, field, onEdit, onOpen, onChange }: {
           aria-label={field.certified ? `Uncertify ${field.label}` : `Certify ${field.label}`}
           title={field.certified ? 'Uncertify this attribute' : 'Certify this attribute'}>
           {field.certified ? 'Uncertify' : 'Certify'}
+        </button>
+        <button type="button" onClick={() => onProvenance(evidenceForField(field, thingName))}
+          aria-label={`Why trust ${field.label}`} title="Why trust this attribute">
+          <ShieldCheck size={14} />
         </button>
         <button type="button" onClick={onEdit} aria-label={`Edit ${field.label}`}><Pencil size={14} /></button>
       </div>

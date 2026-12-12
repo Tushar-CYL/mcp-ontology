@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { BadgeCheck, ChevronDown, CircleHelp, MessageSquare, Plus, Scale, SearchX, Sparkles, TriangleAlert, X } from 'lucide-react'
+import { BadgeCheck, ChevronDown, CircleHelp, MessageSquare, Plus, Scale, SearchX, Sparkles, TriangleAlert } from 'lucide-react'
 import { api, describeError } from '../../api/client'
 import type { SemCard, SemDecision, SemOverview } from '../../api/types'
 import { AskAboutButton, LayerAskAssistant } from '../../components/LayerAskAssistant'
+import { LayerSearchTools, textHit } from '../../components/LayerSearchTools'
 import { Button } from '../../components/Button'
 import { EChart } from '../../components/EChart'
 import { EmptyState } from '../../components/EmptyState'
 import { ErrorState } from '../../components/ErrorState'
 import { LoadingState } from '../../components/LoadingState'
+import { DrawerClose } from '../../components/DrawerClose'
+import { MetricLineagePanel } from '../../components/MetricLineagePanel'
 import { PageHeader } from '../../components/PageHeader'
 import { ProofMark } from '../../components/ProofMark'
+import { ProvenanceDrawer, type Evidence } from '../../components/ProvenanceDrawer'
+import { evidenceForMetric } from '../../components/provenanceBuilders'
+import { grainLockFromDetail, isDimAllowed } from '../../components/metricLineage'
 import { SuggestionChips } from '../../components/SuggestionChips'
 import { WhatDepends } from '../../components/WhatDepends'
 import { useToast } from '../../context/ToastContext'
@@ -95,6 +101,7 @@ function Workspace({ oid, name }: {
   const [open, setOpen] = useState<string | null>(null)
   const [seedAsk, setSeedAsk] = useState<string | null>(null)
   const [askOpen, setAskOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const reload = () => setTick((t) => t + 1)
   const openAsk = (q?: string) => {
     if (q) setSeedAsk(q)
@@ -117,11 +124,21 @@ function Workspace({ oid, name }: {
     )
   }
   const o = state.data
-  const certified = o.metrics.filter((m) => m.status === 'certified')
-  const proposed = o.metrics.filter((m) => m.status === 'proposed')
+  const matchMetric = (m: SemCard) => (
+    textHit(query, m.title, `${m.company_meaning ?? ''} ${(m.synonyms ?? []).join(' ')}`)
+  )
+  const certified = o.metrics.filter((m) => m.status === 'certified' && matchMetric(m))
+  const proposed = o.metrics.filter((m) => m.status === 'proposed' && matchMetric(m))
+  const shown = certified.length + proposed.length
 
   return (
     <div className="page page--fill">
+      <LayerSearchTools
+        placeholder="Search metrics…"
+        countLabel={`${shown} of ${o.metrics.length} metrics`}
+        query={query}
+        onQueryChange={setQuery}
+      />
       <div className="sem-shell">
           <p className="sem-summary">
             <span><BadgeCheck size={15} aria-hidden="true" /> <b>{o.summary.certified}</b> certified</span>
@@ -156,6 +173,9 @@ function Workspace({ oid, name }: {
                 )} />
             ))}
           </section>
+          {!shown && query ? (
+            <p className="kg-muted">Nothing matches this search.</p>
+          ) : null}
 
           <AddInWords oid={oid} refresh={o.metrics.length} onAdded={(n) => { reload(); setOpen(n) }} />
       </div>
@@ -177,9 +197,7 @@ function Workspace({ oid, name }: {
           <aside className="cx-ask-drawer cx-ask-drawer--right" role="dialog" aria-modal="true" aria-label="Ask about semantic">
             <header className="cx-ask-drawer__head">
               <strong>Ask · Semantic</strong>
-              <button type="button" aria-label="Close" onClick={() => setAskOpen(false)}>
-                <X size={16} />
-              </button>
+              <DrawerClose onClose={() => setAskOpen(false)} />
             </header>
             <div className="cx-ask-drawer__body">
               <LayerAskAssistant
@@ -290,6 +308,8 @@ function Decision({ oid, d, onDone }: { oid: string; d: SemDecision; onDone: (na
 function MetricPanel({ oid, name, onClose, onChange }: { oid: string; name: string; onClose: () => void; onChange: () => void }) {
   const toast = useToast()
   const [by, setBy] = useState<string | null>(null)
+  const [grainWarn, setGrainWarn] = useState<string | null>(null)
+  const [evidence, setEvidence] = useState<Evidence | null>(null)
   const state = useAsync((signal) => api.semDetail(oid, name, by, signal), [oid, name, by])
   const [owner, setOwner] = useState('')
   const [word, setWord] = useState('')
@@ -329,8 +349,9 @@ function MetricPanel({ oid, name, onClose, onChange }: { oid: string; name: stri
           <p className="sem-eyebrow">{m.thing}</p>
           <h2>{m.title} <span className={cx('sem-status', `is-${m.drift.length ? 'drift' : m.status}`)}>{m.drift.length ? 'Check' : m.status === 'certified' ? 'Certified' : 'Proposed'}</span></h2>
           <p className="sem-panel__value">{fmt(m.value, m.unit)}</p>
+          {m.sampled ? <p className="sem-panel__sample">From a sample of the fact table — use certify after a full check on smaller data.</p> : null}
         </div>
-        <button type="button" className="cx-answer__close" aria-label="Close" onClick={onClose}><X size={18} /></button>
+        <DrawerClose onClose={onClose} />
       </div>
 
       {m.drift.length ? (
@@ -341,9 +362,24 @@ function MetricPanel({ oid, name, onClose, onChange }: { oid: string; name: stri
         <div>
           <div className="sem-chips">
             {m.dims.map((d) => (
-              <button key={d.name} type="button" className={cx(d.name === m.by && 'is-on')} onClick={() => setBy(d.name)}>by {d.label}</button>
+              <button
+                key={d.name}
+                type="button"
+                className={cx(d.name === m.by && 'is-on')}
+                onClick={() => {
+                  if (!isDimAllowed(m, d.name)) {
+                    setGrainWarn(grainLockFromDetail(m).blockedMessage)
+                    return
+                  }
+                  setGrainWarn(null)
+                  setBy(d.name)
+                }}
+              >
+                by {d.label}
+              </button>
             ))}
           </div>
+          {grainWarn ? <p className="kgb__error"><TriangleAlert size={15} aria-hidden="true" /> {grainWarn}</p> : null}
           {breakdown ? <EChart option={breakdown} ariaLabel={`${m.title} by ${dimLabel(m.by)}`} height={260} /> : <p className="kg-muted">No breakdown for this metric.</p>}
         </div>
         <div>
@@ -351,6 +387,8 @@ function MetricPanel({ oid, name, onClose, onChange }: { oid: string; name: stri
           {trend ? <EChart option={trend} ariaLabel={`${m.title} over time`} height={260} /> : <p className="kg-muted">No date to draw a trend.</p>}
         </div>
       </div>
+
+      <MetricLineagePanel metric={m} onWhyTrust={() => setEvidence(evidenceForMetric(m))} />
 
       <div className="sem-receipt">
         <h3>How this number is computed</h3>
@@ -362,9 +400,11 @@ function MetricPanel({ oid, name, onClose, onChange }: { oid: string; name: stri
           <div><dt>Owner</dt><dd>{m.receipt.owner ?? '–'}</dd></div>
           <div><dt>Certified</dt><dd>{m.receipt.certified_at ? `${m.receipt.certified_at.slice(0, 10)}${m.receipt.certified_by ? ` by ${m.receipt.certified_by}` : ''}` : 'not yet'}</dd></div>
           <div><dt>Also called</dt><dd>{m.synonyms.length ? m.synonyms.join(', ') : '–'}</dd></div>
+          {m.receipt.same_as ? <div><dt>Same-as</dt><dd>{m.receipt.same_as}</dd></div> : null}
         </dl>
         <details className="cx-details"><summary><ChevronDown size={14} aria-hidden="true" /> The SQL</summary><pre className="ctx-pack">{m.receipt.sql}</pre></details>
       </div>
+      <ProvenanceDrawer evidence={evidence} onClose={() => setEvidence(null)} />
 
       {m.verified.length ? (
         <ul className="sem-verified">

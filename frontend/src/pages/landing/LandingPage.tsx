@@ -168,9 +168,9 @@ export function LandingPage() {
   return (
     <div className={`lp${reduce ? '' : ' lp-motion'}`} ref={rootRef}>
       <a className="lp-skip" href="#main">Skip to content</a>
-      <div className="lp-yellow-bar" aria-hidden="true" />
 
       <header className="lp-nav">
+        <div className="lp-yellow-bar" aria-hidden="true" />
         <div className="lp-wrap lp-nav__inner">
           <div className="lp-nav__brand" aria-label="EY Strata">
             <img src="/ey-com-logo.png" alt="EY" className="lp-nav__logo" width={40} height={40} />

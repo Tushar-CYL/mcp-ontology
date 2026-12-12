@@ -48,10 +48,15 @@ def ai_client():
 
 
 def register(app, platform, error) -> None:
+    from api import auth as api_auth
+    from ontology import rbac
+    from ontology import registry as reg
 
     def guard(fn):
         try:
             return fn()
+        except PermissionError as exc:
+            raise error(403, "Forbidden", str(exc)) from exc
         except sem.SemanticError as exc:
             raise error(400, "SemanticError", str(exc)) from exc
         except KeyError as exc:
@@ -61,6 +66,9 @@ def register(app, platform, error) -> None:
 
     def layer(request: Request):
         return platform(request).layer
+
+    def who(request: Request) -> str:
+        return api_auth.user_from(request)
 
     @app.get("/api/sem/{oid}/export")
     def sem_export(oid: str, request: Request, format: str = "sql", status: str = "certified"):  # noqa: A002
@@ -90,10 +98,16 @@ def register(app, platform, error) -> None:
 
     @app.post("/api/sem/{oid}/metric/{name}/certify")
     def sem_certify(oid: str, name: str, request: Request, body: CertifyRequest):
+        g = layer(request).graph
+        guard(lambda: reg.require_access(g, oid, who(request)))
+        guard(lambda: rbac.require(g, oid, who(request), "certify_metric"))
         return guard(lambda: sem.certify(layer(request), oid, name, owner=body.owner, note=body.note))
 
     @app.post("/api/sem/{oid}/metric/{name}/retire")
     def sem_retire(oid: str, name: str, request: Request):
+        g = layer(request).graph
+        guard(lambda: reg.require_access(g, oid, who(request)))
+        guard(lambda: rbac.require(g, oid, who(request), "certify_metric"))
         return guard(lambda: sem.retire(layer(request), oid, name))
 
     @app.post("/api/sem/{oid}/metric/{name}/synonym")

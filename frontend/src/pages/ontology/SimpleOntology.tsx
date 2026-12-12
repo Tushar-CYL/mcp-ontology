@@ -98,7 +98,7 @@ export function SimpleOntology() {
         if (t !== 'overview') next.tab = t
         setParams(next, { replace: true })
       }}
-      onSwitch={(id) => navigate(`/tools/ontology/${encodeURIComponent(id)}`)}
+      onSwitch={(id) => navigate(`/tools/ontology/${encodeURIComponent(id)}`, { replace: false })}
       onNew={() => navigate('/tools/ontology/new')}
       onAll={() => navigate('/tools/ontology/all')}
       onDeleted={() => remove(oid)} />

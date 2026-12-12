@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { X, Layers } from 'lucide-react'
+import { Layers } from 'lucide-react'
+import { DrawerClose } from './DrawerClose'
 import { ProofMark, type Proof } from './ProofMark'
 
 export interface Evidence {
@@ -31,28 +32,30 @@ export function EvidenceDrawer({ evidence, onClose }: { evidence: Evidence | nul
   if (!evidence) return null
   return (
     <div className="evidence-backdrop" onClick={onClose} role="presentation">
-      <aside className="evidence" aria-label="Evidence" onClick={(e) => e.stopPropagation()}>
+      <aside className="evidence" aria-label="Provenance" onClick={(e) => e.stopPropagation()}>
         <div className="evidence__head">
           <span className="evidence__title">{evidence.title}</span>
-          <button type="button" aria-label="Close" onClick={onClose}><X size={18} /></button>
+          <DrawerClose onClose={onClose} />
         </div>
 
-        <div>
-          <ProofMark kind={evidence.proof} />
-          {evidence.statement ? <p style={{ marginTop: 10 }}>{evidence.statement}</p> : null}
-        </div>
+        <div className="evidence__body">
+          <div>
+            <ProofMark kind={evidence.proof} />
+            {evidence.statement ? <p className="evidence__statement">{evidence.statement}</p> : null}
+          </div>
 
-        {typeof evidence.agreedBy === 'number' && evidence.agreedBy > 1 ? (
-          <span className="evidence__agree"><Layers size={15} aria-hidden="true" /> Agreed by {evidence.agreedBy} sources</span>
-        ) : null}
+          {typeof evidence.agreedBy === 'number' && evidence.agreedBy > 1 ? (
+            <span className="evidence__agree"><Layers size={15} aria-hidden="true" /> Agreed by {evidence.agreedBy} sources</span>
+          ) : null}
 
-        <div>
-          {(evidence.rows ?? []).map((r, i) => (
-            <div key={`${r.k}-${i}`} className="evidence__row">
-              <span className="k">{r.k}</span>
-              <span>{r.v}</span>
-            </div>
-          ))}
+          <div>
+            {(evidence.rows ?? []).map((r, i) => (
+              <div key={`${r.k}-${i}`} className="evidence__row">
+                <span className="k">{r.k}</span>
+                <span>{r.v}</span>
+              </div>
+            ))}
+          </div>
         </div>
       </aside>
     </div>

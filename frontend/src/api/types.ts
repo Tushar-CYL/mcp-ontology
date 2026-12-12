@@ -1035,6 +1035,40 @@ export interface OntoThing {
   process_stage?: string | null
   process_predicate?: string | null
   process_edges?: OntoProcessEdge[]
+  /** Interface keys this thing implements (shared contracts). */
+  implements?: string[]
+}
+
+export interface OntoInterfaceProp {
+  name: string
+  role?: string
+}
+
+/** Shared contract things can implement (Building ← Restaurant, Office…). */
+export interface OntoInterface {
+  key: string
+  name: string
+  description: string
+  properties: OntoInterfaceProp[]
+  required_links: string[]
+  locked: boolean
+  locked_at?: string | null
+  locked_by?: string | null
+  implements: string[]
+  by?: string
+  updated_at?: string | null
+}
+
+/** DRY / rule-of-three suggestion from near-duplicate things. */
+export interface OntoDrySuggestion {
+  id: string
+  kind: 'interface' | 'merge'
+  score: number
+  things: Array<{ key: string; name: string }>
+  shared_fields: string[]
+  shared_links: string[]
+  proposed_interface: string | null
+  reason: string
 }
 
 export interface OntoProcessLink {
@@ -1154,6 +1188,7 @@ export interface OntoSummary {
   certified_fields?: number
   process_edges?: number
   sql_attributes?: number
+  interfaces?: number
 }
 
 export interface OntoBuilt {
@@ -1190,6 +1225,8 @@ export interface OntoView {
   calculations: OntoCalculation[]
   notes: OntoNote[]
   findings: Array<{ type: string; detail: string }>
+  /** Shared contracts; things list which ones they implement. */
+  interfaces?: OntoInterface[]
   ai: OntoAi
   roles: Record<string, string>
 }
@@ -1515,12 +1552,30 @@ export interface KgSearch {
   results: KgHit[]
 }
 
+export interface KgSameAs {
+  thing: string
+  key: string
+  canonical: string
+  members: string[]
+  resolved: boolean
+  links: Array<{
+    a_key: string
+    b_key: string
+    status: string
+    method?: string | null
+    confidence?: number | null
+    decided_by?: string | null
+  }>
+}
+
 export interface KgEntity extends KgRef {
   thing: string
   label: string | null
   /** One plain sentence about this record, built from its own values. */
   summary?: string
   icon?: string
+  /** Approved same-as cluster — sticks for Semantic / Context counts. */
+  same_as?: KgSameAs
   fields: Array<{
     column: string
     label: string
@@ -1738,7 +1793,9 @@ export interface SemOverview {
 
 export interface SemDetail extends SemCard {
   by: string | null
-  breakdown: { by: string; rows: Array<[string | number | null, number | null]> } | null
+  /** True when value / breakdown came from a capped sample (huge tables). */
+  sampled?: boolean
+  breakdown: { by: string; rows: Array<[string | number | null, number | null]>; sampled?: boolean } | null
   receipt: {
     words: string
     formula: string
@@ -1750,6 +1807,8 @@ export interface SemDetail extends SemCard {
     certified_at: string | null
     certified_by: string | null
     note: string | null
+    /** When approved same-as links exist for this metric's thing. */
+    same_as?: string | null
     sql: string
   }
   verified: Array<{ key: string; question: string; metric: string; passed: boolean; why: string | null }>
@@ -2198,6 +2257,17 @@ export interface DataHealth {
   }>
 }
 
+export interface LifecycleRbac {
+  role: string
+  email: string
+  open_access: boolean
+  capabilities: string[]
+  can_certify: boolean
+  can_publish: boolean
+  can_approve: boolean
+  can_edit: boolean
+}
+
 export interface Lifecycle {
   ontology_id: string
   status: LifecycleState
@@ -2217,6 +2287,8 @@ export interface Lifecycle {
   changes_since_live: { added: number; removed: number; changed: number; total: number }
   allowed: LifecycleAction[]
   owner: string
+  /** Role + capability flags for certify / publish / approve. */
+  rbac?: LifecycleRbac
   history: LifecycleHistoryEntry[]
   versions: Array<{ version: number; published_at: string; by: string; notes: string; state: string }>
   health: DataHealth

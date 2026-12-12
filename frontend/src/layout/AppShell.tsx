@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import type { StrataLayer } from '../api/types'
+import { TopbarDataset } from '../components/TopbarDataset'
 import { useSource } from '../context/SourceContext'
 import { clearSession, readSession } from '../session'
 import { cx } from '../utils/cx'
@@ -45,11 +46,23 @@ export function AppShell() {
   const { health, healthError, loading } = useSource()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const location = useLocation()
+  /** Active dataset id from any workspace section (carried across nav). */
+  const workspaceOid = useMemo(() => {
+    const path = location.pathname
+    const m = path.match(/^\/(?:tools\/(?:ontology|graph|semantic|context)|chat)\/([^/]+)/)
+    const id = m?.[1]
+    if (id && id !== 'new' && id !== 'all') return decodeURIComponent(id)
+    if (path.startsWith('/repository')) {
+      return new URLSearchParams(location.search).get('oid')
+    }
+    return null
+  }, [location.pathname, location.search])
+
   const ontologyOid = useMemo(() => {
     const m = location.pathname.match(/^\/tools\/ontology\/([^/]+)/)
     const id = m?.[1]
     if (!id || id === 'new' || id === 'all') return null
-    return id
+    return decodeURIComponent(id)
   }, [location.pathname])
 
   const ontologyTab = useMemo(() => {
@@ -75,6 +88,17 @@ export function AppShell() {
       { tab: 'map', label: 'Map', icon: Share2, to: `${base}?tab=map` },
     ]
   }, [ontologyOid])
+
+  const hrefFor = (item: NavItem) => {
+    if (!workspaceOid) return item.to
+    if (item.to === '/tools/ontology') return `/tools/ontology/${encodeURIComponent(workspaceOid)}`
+    if (item.to === '/tools/graph') return `/tools/graph/${encodeURIComponent(workspaceOid)}`
+    if (item.to === '/tools/semantic') return `/tools/semantic/${encodeURIComponent(workspaceOid)}`
+    if (item.to === '/tools/context') return `/tools/context/${encodeURIComponent(workspaceOid)}`
+    if (item.to === '/chat') return `/chat/${encodeURIComponent(workspaceOid)}`
+    if (item.to === '/repository') return `/repository?oid=${encodeURIComponent(workspaceOid)}`
+    return item.to
+  }
 
   useEffect(() => {
     setDrawerOpen(false)
@@ -142,12 +166,16 @@ export function AppShell() {
         </div>
 
         <div className="topbar__right">
+          <div id="topbar-dataset" className="topbar__dataset" />
+          <div id="topbar-workspace" className="topbar__workspace" />
           <AccountMenu email={session.email} onSignOut={() => {
             clearSession()
             void api.logout().finally(() => window.location.assign('/login'))
           }} />
         </div>
       </header>
+
+      <TopbarDataset />
 
       <ApiStatusPopup label={apiState.label} tone={apiState.tone} detail={apiState.detail} />
 
@@ -176,9 +204,7 @@ export function AppShell() {
                   <span key={item.to} className={cx(split && 'nav-split-wrap', isOntology && 'nav-group')}>
                     {split ? <span className="nav-split" /> : null}
                     <NavLink
-                      to={ontologyOid && isOntology
-                        ? `/tools/ontology/${encodeURIComponent(ontologyOid)}`
-                        : item.to}
+                      to={hrefFor(item)}
                       title={item.label}
                       className={({ isActive }) => cx(
                         'nav-item',

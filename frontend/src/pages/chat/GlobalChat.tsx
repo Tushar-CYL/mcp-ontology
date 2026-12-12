@@ -7,9 +7,11 @@ import {
 import { API_BASE, api, describeError } from '../../api/client'
 import type { OntoAsk } from '../../api/types'
 import { Button } from '../../components/Button'
-import { DatasetSelect } from '../../components/DatasetSelect'
 import { ErrorState } from '../../components/ErrorState'
+import { LayerSearchTools, textHit } from '../../components/LayerSearchTools'
 import { LoadingState } from '../../components/LoadingState'
+import { VersionPinBanner } from '../../components/VersionPinBanner'
+import { readPin } from '../../components/versionPin'
 import { useAsync } from '../../hooks/useAsync'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { readSession } from '../../session'
@@ -45,6 +47,8 @@ type Msg = {
   sections?: Array<{ title: string; summary?: string; bullets?: string[] }>
   offers?: { table?: boolean; sql?: boolean; chart?: boolean }
   chart?: ChartSpec
+  /** Published ontology ref this answer was pinned to, e.g. demo@v3. */
+  pinRef?: string
 }
 type Conv = { id: string; title: string; createdAt: number; updatedAt: number; messages: Msg[] }
 type Store = { activeId: string | null; conversations: Conv[] }
@@ -266,22 +270,18 @@ export function GlobalChat() {
     )
   }
   return (
-    <ChatWorkspace key={oid} oid={oid} name={current.name}
-      choices={ontologies.map((o) => ({ id: o.id, name: o.name }))}
-      onSwitch={(id) => navigate(`/chat/${encodeURIComponent(id)}`)} />
+    <ChatWorkspace key={oid} oid={oid} />
   )
 }
 
-function ChatWorkspace({ oid, name, choices, onSwitch }: {
+function ChatWorkspace({ oid }: {
   oid: string
-  name: string
-  choices: Array<{ id: string; name: string }>
-  onSwitch: (id: string) => void
 }) {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [statusLine, setStatusLine] = useState('Checking ontology, graph, metrics, and context…')
   const [store, setStore] = useState<Store>(() => loadStore(oid))
+  const [query, setQuery] = useState('')
   const end = useRef<HTMLDivElement>(null)
   const skipScroll = useRef(true)
   const active = store.conversations.find((c) => c.id === store.activeId) ?? null
@@ -343,13 +343,14 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
     const q = raw.trim()
     if (!q || busy) return
     const now = Date.now()
+    const pinRef = readPin(oid)?.ref || undefined
     setDraft('')
     setBusy(true)
     patchActive((prev) => [...prev, { id: `u-${now}`, role: 'user', content: q, stamp: now }])
     try {
       const streamed = await streamV2(oid, q, 'manager', setStatusLine)
       if (streamed) {
-        patchActive((prev) => [...prev, streamed])
+        patchActive((prev) => [...prev, { ...streamed, pinRef }])
         return
       }
       const r = await api.globalChat(oid, q)
@@ -383,6 +384,7 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
         facts: facts.length ? facts : undefined,
         sections: cleanSections(r.sections),
         offers,
+        pinRef,
       }]
       patchActive((prev) => [...prev, ...next])
     } catch (e) {
@@ -396,9 +398,20 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
   }
 
   const chats = [...store.conversations].sort((a, b) => b.updatedAt - a.updatedAt)
+  const filteredChats = chats.filter((c) => {
+    const blob = c.messages.map((m) => m.content).join(' ')
+    return textHit(query, c.title, blob)
+  })
 
   return (
     <div className="page page--fill chat-page onto-chat onto-chat--split">
+        <VersionPinBanner oid={oid} />
+        <LayerSearchTools
+          placeholder="Search threads…"
+          countLabel={`${formatCount(filteredChats.length)} of ${formatCount(chats.length)} threads`}
+          query={query}
+          onQueryChange={setQuery}
+        />
         <aside className="onto-chat__side" aria-label="Threads">
           <div className="onto-chat__side-head">
             <h2>Threads</h2>
@@ -406,9 +419,8 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
               <Plus size={14} aria-hidden="true" /> New thread
             </button>
           </div>
-          <DatasetSelect id="chat-dataset" oid={oid} name={name} choices={choices} onSwitch={onSwitch} />
           <ul className="onto-chat__convos">
-            {chats.map((c) => {
+            {filteredChats.map((c) => {
               const snippet = c.messages.find((m) => m.role === 'assistant')?.content
                 || c.messages.find((m) => m.role === 'user')?.content
                 || ''
@@ -424,7 +436,9 @@ function ChatWorkspace({ oid, name, choices, onSwitch }: {
                 </li>
               )
             })}
-            {!chats.length ? <li className="onto-chat__side-empty">No threads yet</li> : null}
+            {!filteredChats.length ? (
+              <li className="onto-chat__side-empty">{chats.length ? 'Nothing matches this search' : 'No threads yet'}</li>
+            ) : null}
           </ul>
           <ReportBuilder oid={oid} />
         </aside>
@@ -538,6 +552,7 @@ function Bubble({ msg }: { msg: Msg }) {
           ? <CheckCircle2 size={14} aria-hidden="true" />
           : <TriangleAlert size={14} aria-hidden="true" />}
         <span>{trust.text}</span>
+        {msg.pinRef ? <span className="onto-chat__pin">Pinned · {msg.pinRef}</span> : null}
       </div>
 
       {msg.headline ? <h4 className="oask__headline">{msg.headline}</h4> : null}

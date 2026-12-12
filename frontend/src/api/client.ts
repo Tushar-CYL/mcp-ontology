@@ -36,6 +36,8 @@ import type {
   OntoReviewResult,
   SuggestKind,
   OntoFieldEdit,
+  OntoDrySuggestion,
+  OntoInterface,
   OntoListResponse,
   OntoUse,
   OntoView,
@@ -877,6 +879,66 @@ export const api = {
         method: 'DELETE', signal, timeoutMs: 60_000,
       }),
 
+  ontoInterfaces: (oid: string, signal?: AbortSignal) =>
+    request<{ interfaces: OntoInterface[] }>(
+      `/onto/${encodeURIComponent(oid)}/interfaces`, { signal }),
+
+  ontoCreateInterface: (oid: string, body: {
+    name: string; description?: string
+    properties?: Array<string | { name: string; role?: string }>
+    required_links?: string[]
+  }, signal?: AbortSignal) =>
+    request<OntoView>(`/onto/${encodeURIComponent(oid)}/interfaces`, {
+      method: 'POST', body, signal, timeoutMs: 60_000,
+    }),
+
+  ontoUpdateInterface: (oid: string, key: string, body: {
+    description?: string
+    properties?: Array<string | { name: string; role?: string }>
+    required_links?: string[]
+  }, signal?: AbortSignal) =>
+    request<OntoView>(
+      `/onto/${encodeURIComponent(oid)}/interfaces/${encodeURIComponent(key)}`, {
+        method: 'PUT', body, signal, timeoutMs: 60_000,
+      }),
+
+  ontoLockInterface: (oid: string, key: string, locked = true, signal?: AbortSignal) =>
+    request<OntoView>(
+      `/onto/${encodeURIComponent(oid)}/interfaces/${encodeURIComponent(key)}/lock`, {
+        method: 'POST', body: { locked }, signal, timeoutMs: 60_000,
+      }),
+
+  ontoDeleteInterface: (oid: string, key: string, signal?: AbortSignal) =>
+    request<OntoView>(
+      `/onto/${encodeURIComponent(oid)}/interfaces/${encodeURIComponent(key)}`, {
+        method: 'DELETE', signal, timeoutMs: 60_000,
+      }),
+
+  ontoImplementInterface: (oid: string, thing: string, interfaceKey: string,
+    signal?: AbortSignal) =>
+    request<OntoView>(`/onto/${encodeURIComponent(oid)}/interfaces/implement`, {
+      method: 'POST', body: { thing, interface: interfaceKey }, signal, timeoutMs: 60_000,
+    }),
+
+  ontoRemoveImplement: (oid: string, thing: string, interfaceKey: string,
+    signal?: AbortSignal) =>
+    request<OntoView>(
+      `/onto/${encodeURIComponent(oid)}/interfaces/implement`
+      + `?thing=${encodeURIComponent(thing)}&interface=${encodeURIComponent(interfaceKey)}`, {
+        method: 'DELETE', signal, timeoutMs: 60_000,
+      }),
+
+  ontoDrySuggestions: (oid: string, signal?: AbortSignal) =>
+    request<{ suggestions: OntoDrySuggestion[] }>(
+      `/onto/${encodeURIComponent(oid)}/dry`, { signal, timeoutMs: 60_000 }),
+
+  ontoDryApply: (oid: string, body: {
+    name: string; things: string[]; properties?: string[]
+  }, signal?: AbortSignal) =>
+    request<OntoView>(`/onto/${encodeURIComponent(oid)}/dry/apply`, {
+      method: 'POST', body, signal, timeoutMs: 60_000,
+    }),
+
   ontoDelete: (oid: string, signal?: AbortSignal) =>
     request<{ deleted: string }>(`/onto/${encodeURIComponent(oid)}`, {
       method: 'DELETE', signal,
@@ -907,6 +969,21 @@ export const api = {
 
   kgEntity: (oid: string, set: string, key: string, signal?: AbortSignal) =>
     request<KgEntity>(`/kg/${encodeURIComponent(oid)}/entity${queryString({ set, key })}`, { signal }),
+
+  kgSameAs: (oid: string, opts?: { thing?: string; status?: string }, signal?: AbortSignal) =>
+    request<{ ontology: string; pairs: Array<Record<string, unknown>> }>(
+      `/kg/${encodeURIComponent(oid)}/same-as${queryString({
+        thing: opts?.thing, status: opts?.status ?? 'approved',
+      })}`, { signal }),
+
+  kgSameAsDecide: (oid: string, body: {
+    thing: string; a_key: string; b_key: string
+    action: 'propose' | 'approve' | 'reject'
+    decided_by?: string; method?: string; confidence?: number
+  }) =>
+    request<Record<string, unknown>>(`/kg/${encodeURIComponent(oid)}/same-as`, {
+      method: 'POST', body, timeoutMs: 30_000,
+    }),
 
   kgConnection: (oid: string, set: string, key: string, link: string, offset = 0, q = '', signal?: AbortSignal) =>
     request<KgConnectionPage>(`/kg/${encodeURIComponent(oid)}/connection${queryString({
@@ -951,7 +1028,10 @@ export const api = {
     request<SemOverview>(`/sem/${encodeURIComponent(oid)}`, { signal, timeoutMs: 300_000 }),
 
   semDetail: (oid: string, name: string, by?: string | null, signal?: AbortSignal) =>
-    request<SemDetail>(`/sem/${encodeURIComponent(oid)}/metric/${encodeURIComponent(name)}${queryString({ by })}`, { signal }),
+    request<SemDetail>(
+      `/sem/${encodeURIComponent(oid)}/metric/${encodeURIComponent(name)}${queryString({ by })}`,
+      { signal, timeoutMs: 300_000 },
+    ),
 
   semCertify: (oid: string, name: string, owner = '', note = '') =>
     request<SemCard>(`/sem/${encodeURIComponent(oid)}/metric/${encodeURIComponent(name)}/certify`, {

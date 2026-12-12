@@ -105,6 +105,34 @@ class CertifySqlBody(BaseModel):
     note: str = Field("", max_length=500)
 
 
+class InterfaceCreateBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field("", max_length=2000)
+    properties: list = Field(default_factory=list)
+    required_links: list[str] = Field(default_factory=list)
+
+
+class InterfaceUpdateBody(BaseModel):
+    description: str | None = Field(None, max_length=2000)
+    properties: list | None = None
+    required_links: list[str] | None = None
+
+
+class InterfaceLockBody(BaseModel):
+    locked: bool = True
+
+
+class InterfaceImplementBody(BaseModel):
+    thing: str = Field(..., min_length=1, max_length=200)
+    interface: str = Field(..., min_length=1, max_length=200)
+
+
+class DryApplyBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    things: list[str] = Field(..., min_length=2)
+    properties: list = Field(default_factory=list)
+
+
 class ContextRequest(BaseModel):
     text: str = Field(..., max_length=4000)
     by: str = "you"
@@ -386,14 +414,16 @@ def register(app, platform, error) -> None:
     @app.post("/api/onto/{oid}/fields/certify")
     def onto_certify_field(oid: str, request: Request, body: CertifyFieldBody):
         """Mark a column attribute as certified (person reviewed its meaning)."""
+        from ontology import rbac
         from ontology import term_attrs as ta
         access(request, oid)
         layer = platform(request).layer
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "certify_term"))
         if body.certify:
-            guard(lambda: ta.certify_field(layer, oid, body.key, by=body.by or "you",
+            guard(lambda: ta.certify_field(layer, oid, body.key, by=body.by or who(request) or "you",
                                            note=body.note or ""))
         else:
-            guard(lambda: ta.uncertify_field(layer, oid, body.key, by=body.by or "you"))
+            guard(lambda: ta.uncertify_field(layer, oid, body.key, by=body.by or who(request) or "you"))
         return full_view(layer.graph, oid)
 
     @app.put("/api/onto/{oid}/things")
@@ -408,14 +438,16 @@ def register(app, platform, error) -> None:
     @app.post("/api/onto/{oid}/things/certify")
     def onto_certify_thing(oid: str, request: Request, body: CertifyThingBody):
         """Mark a Data thing as certified (reviewed) for agents and Ask."""
+        from ontology import rbac
         from ontology import term_attrs as ta
         access(request, oid)
         layer = platform(request).layer
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "certify_term"))
         if body.certify:
-            guard(lambda: ta.certify_thing(layer, oid, body.key, by=body.by or "you",
+            guard(lambda: ta.certify_thing(layer, oid, body.key, by=body.by or who(request) or "you",
                                            note=body.note or ""))
         else:
-            guard(lambda: ta.uncertify_thing(layer, oid, body.key, by=body.by or "you"))
+            guard(lambda: ta.uncertify_thing(layer, oid, body.key, by=body.by or who(request) or "you"))
         return full_view(layer.graph, oid)
 
     @app.get("/api/onto/{oid}/sql-attributes")
@@ -445,10 +477,12 @@ def register(app, platform, error) -> None:
 
     @app.post("/api/onto/{oid}/sql-attributes/{attr_key:path}/certify")
     def onto_sql_certify(oid: str, attr_key: str, request: Request, body: CertifySqlBody):
+        from ontology import rbac
         from ontology import term_attrs as ta
         access(request, oid)
         layer = platform(request).layer
-        guard(lambda: ta.certify_sql_attr(layer, oid, attr_key, by=body.by or "you",
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "certify_term"))
+        guard(lambda: ta.certify_sql_attr(layer, oid, attr_key, by=body.by or who(request) or "you",
                                           note=body.note or ""))
         return full_view(layer.graph, oid)
 
@@ -458,6 +492,107 @@ def register(app, platform, error) -> None:
         access(request, oid)
         layer = platform(request).layer
         guard(lambda: ta.delete_sql_attr(layer, oid, attr_key, by="you"))
+        return full_view(layer.graph, oid)
+
+    @app.get("/api/onto/{oid}/interfaces")
+    def onto_interfaces_list(oid: str, request: Request):
+        from ontology import interfaces as ifaces
+        access(request, oid)
+        g = platform(request).layer.graph
+        return {"interfaces": guard(lambda: ifaces.list_interfaces(g, oid))}
+
+    @app.post("/api/onto/{oid}/interfaces")
+    def onto_interfaces_create(oid: str, request: Request, body: InterfaceCreateBody):
+        from ontology import interfaces as ifaces
+        from ontology import rbac
+        access(request, oid)
+        layer = platform(request).layer
+        by = who(request) or "you"
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "edit"))
+        guard(lambda: ifaces.create(
+            layer.graph, oid, body.name, description=body.description,
+            properties=body.properties, required_links=body.required_links, by=by))
+        return full_view(layer.graph, oid)
+
+    @app.put("/api/onto/{oid}/interfaces/{key}")
+    def onto_interfaces_update(oid: str, key: str, request: Request, body: InterfaceUpdateBody):
+        from ontology import interfaces as ifaces
+        from ontology import rbac
+        access(request, oid)
+        layer = platform(request).layer
+        by = who(request) or "you"
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "edit"))
+        guard(lambda: ifaces.update(
+            layer.graph, oid, key, description=body.description,
+            properties=body.properties, required_links=body.required_links, by=by))
+        return full_view(layer.graph, oid)
+
+    @app.post("/api/onto/{oid}/interfaces/{key}/lock")
+    def onto_interfaces_lock(oid: str, key: str, request: Request, body: InterfaceLockBody):
+        from ontology import interfaces as ifaces
+        from ontology import rbac
+        access(request, oid)
+        layer = platform(request).layer
+        by = who(request) or "you"
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "certify"))
+        guard(lambda: ifaces.set_locked(layer.graph, oid, key, body.locked, by=by))
+        return full_view(layer.graph, oid)
+
+    @app.delete("/api/onto/{oid}/interfaces/{key}")
+    def onto_interfaces_delete(oid: str, key: str, request: Request):
+        from ontology import interfaces as ifaces
+        from ontology import rbac
+        access(request, oid)
+        layer = platform(request).layer
+        by = who(request) or "you"
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "edit"))
+        guard(lambda: ifaces.delete(layer.graph, oid, key, by=by))
+        return full_view(layer.graph, oid)
+
+    @app.post("/api/onto/{oid}/interfaces/implement")
+    def onto_interfaces_implement(oid: str, request: Request, body: InterfaceImplementBody):
+        from ontology import interfaces as ifaces
+        from ontology import rbac
+        access(request, oid)
+        layer = platform(request).layer
+        by = who(request) or "you"
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "edit"))
+        guard(lambda: ifaces.implement(
+            layer.graph, oid, body.thing, body.interface, by=by))
+        return full_view(layer.graph, oid)
+
+    @app.delete("/api/onto/{oid}/interfaces/implement")
+    def onto_interfaces_unimplement(oid: str, request: Request,
+                                    thing: str, interface: str):
+        from ontology import interfaces as ifaces
+        from ontology import rbac
+        access(request, oid)
+        layer = platform(request).layer
+        by = who(request) or "you"
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "edit"))
+        guard(lambda: ifaces.remove_implement(
+            layer.graph, oid, thing, interface, by=by))
+        return full_view(layer.graph, oid)
+
+    @app.get("/api/onto/{oid}/dry")
+    def onto_dry_suggest(oid: str, request: Request):
+        """Near-duplicate things → suggest an interface (rule of three) or merge."""
+        from ontology import dry
+        access(request, oid)
+        g = platform(request).layer.graph
+        return {"suggestions": guard(lambda: dry.suggest(g, oid))}
+
+    @app.post("/api/onto/{oid}/dry/apply")
+    def onto_dry_apply(oid: str, request: Request, body: DryApplyBody):
+        from ontology import dry
+        from ontology import rbac
+        access(request, oid)
+        layer = platform(request).layer
+        by = who(request) or "you"
+        guard(lambda: rbac.require(layer.graph, oid, who(request), "edit"))
+        guard(lambda: dry.apply_interface(
+            layer.graph, oid, name=body.name, thing_keys=body.things,
+            properties=body.properties, by=by))
         return full_view(layer.graph, oid)
 
     @app.get("/api/onto/{oid}/things/{key}/name-fields")

@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Brain, MessageSquare, Plus, SearchX, X } from 'lucide-react'
+import { Brain, MessageSquare, Plus, SearchX } from 'lucide-react'
 import { api } from '../../api/client'
 import type { CtxGraphNode, CtxGraphOverview, CtxInsights } from '../../api/types'
 import { LayerAskAssistant, type AskSeed } from '../../components/LayerAskAssistant'
+import { LayerSearchTools, textHit } from '../../components/LayerSearchTools'
+import { DrawerClose } from '../../components/DrawerClose'
+import { VersionPinBanner } from '../../components/VersionPinBanner'
 import { Button } from '../../components/Button'
 import { EmptyState } from '../../components/EmptyState'
 import { ErrorState } from '../../components/ErrorState'
@@ -92,10 +95,7 @@ function Workspace({ oid, name }: {
   const [seedAsk, setSeedAsk] = useState<AskSeed | null>(null)
   const [picked, setPicked] = useState<CtxGraphNode | null>(null)
   const [askOpen, setAskOpen] = useState(false)
-  const [kindOn, setKindOn] = useState<Record<string, boolean>>({
-    entity: true, action: true, event: true, result: true,
-  })
-  const [relOn, setRelOn] = useState<Record<string, boolean>>({})
+  const [query, setQuery] = useState('')
 
   const g = graph.data
   const data = glance.data
@@ -106,30 +106,8 @@ function Workspace({ oid, name }: {
     () => (g ? uniqueLinkLabels(g.links) : []),
     [g],
   )
-
-  useEffect(() => {
-    if (!relLabels.length) return
-    setRelOn((prev) => {
-      const next = { ...prev }
-      let changed = false
-      for (const r of relLabels) {
-        if (next[r] === undefined) {
-          next[r] = true
-          changed = true
-        }
-      }
-      return changed ? next : prev
-    })
-  }, [relLabels])
-
-  const enabledKinds = useMemo(
-    () => new Set(Object.entries(kindOn).filter(([, on]) => on).map(([k]) => k)),
-    [kindOn],
-  )
-  const enabledRels = useMemo(
-    () => new Set(Object.entries(relOn).filter(([, on]) => on).map(([k]) => k)),
-    [relOn],
-  )
+  const enabledKinds = useMemo(() => new Set(Object.keys(KIND_META)), [])
+  const enabledRels = useMemo(() => new Set(relLabels), [relLabels])
 
   const openAsk = (q: AskSeed) => {
     setSeedAsk(q)
@@ -147,66 +125,59 @@ function Workspace({ oid, name }: {
     })
   }
 
+  const filteredNodes = useMemo(() => {
+    if (!g) return []
+    if (!query.trim()) return g.nodes
+    return g.nodes.filter((n) => textHit(query, n.label, n.detail ?? ''))
+  }, [g, query])
+
   const visibleCount = useMemo(() => {
-    if (!g) return { nodes: 0, links: 0 }
-    const shown = pickNodes(g.nodes).filter((n) => enabledKinds.has(kindOf(n)))
+    if (!g) return { nodes: 0, links: 0, total: 0 }
+    const shown = pickNodes(filteredNodes).filter((n) => enabledKinds.has(kindOf(n)))
     const ids = new Set(shown.map((n) => n.id))
     const links = g.links.filter(
       (l) => ids.has(l.source) && ids.has(l.target) && enabledRels.has(linkVerb(l.label)),
     )
-    return { nodes: shown.length, links: links.length }
-  }, [g, enabledKinds, enabledRels])
+    return { nodes: shown.length, links: links.length, total: g.nodes.length }
+  }, [g, filteredNodes, enabledKinds, enabledRels])
 
   return (
     <div className="page page--fill cx-page">
+      <VersionPinBanner oid={oid} />
+      {g ? (
+        <LayerSearchTools
+          placeholder="Search context…"
+          countLabel={`${formatCount(visibleCount.nodes)} of ${formatCount(visibleCount.total)} nodes`}
+          query={query}
+          onQueryChange={setQuery}
+        />
+      ) : null}
       {loading ? <LoadingState label="Reading context" /> : null}
       {error && !g ? <ErrorState error={error} onRetry={() => { graph.reload(); glance.reload() }} /> : null}
 
       {g ? (
         <section className="cg-shell">
           <div className={`cg-stage${picked ? ' cg-stage--split' : ''}`}>
-            <aside className="cg-legend" aria-label="Filter kinds and links">
+            <aside className="cg-legend" aria-label="Legend">
               <h3>Kinds</h3>
               <ul className="cg-legend__list">
                 {Object.entries(KIND_META).map(([key, meta]) => (
                   <li key={key}>
-                    <label className="cg-legend__row">
-                      <input
-                        type="checkbox"
-                        checked={kindOn[key] !== false}
-                        onChange={() => setKindOn((s) => ({ ...s, [key]: !s[key] }))}
-                      />
+                    <span className="cg-legend__row">
                       <i style={{ background: meta.color }} aria-hidden="true" />
                       <span>{meta.label}</span>
-                    </label>
+                    </span>
                   </li>
                 ))}
               </ul>
-              <h3>Links</h3>
               <p className="cg-legend__count">
                 <b>{formatCount(visibleCount.nodes)}</b> shown · <b>{formatCount(visibleCount.links)}</b> links
               </p>
-              {relLabels.length ? (
-                <ul className="cg-legend__list cg-legend__list--rels">
-                  {relLabels.map((r) => (
-                    <li key={r}>
-                      <label className="cg-legend__row">
-                        <input
-                          type="checkbox"
-                          checked={relOn[r] !== false}
-                          onChange={() => setRelOn((s) => ({ ...s, [r]: s[r] === false }))}
-                        />
-                        <span>{r}</span>
-                      </label>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
             </aside>
 
             <div className="cg-stage__graph">
               <ContextGraph
-                nodes={g.nodes}
+                nodes={filteredNodes}
                 links={g.links}
                 selectedId={picked?.id ?? null}
                 onSelect={setPicked}
@@ -246,9 +217,7 @@ function Workspace({ oid, name }: {
           <aside className="cx-ask-drawer cx-ask-drawer--right" role="dialog" aria-modal="true" aria-label="Ask about context">
             <header className="cx-ask-drawer__head">
               <strong>Ask · Context</strong>
-              <button type="button" aria-label="Close" onClick={() => setAskOpen(false)}>
-                <X size={16} />
-              </button>
+              <DrawerClose onClose={() => setAskOpen(false)} />
             </header>
             <div className="cx-ask-drawer__body">
               <LayerAskAssistant
@@ -289,7 +258,7 @@ function FlowExpand({ focus, nodes, links, onClose, onAsk, onPick }: {
           <em style={meta ? { color: meta.color } : undefined}>{meta?.label || kindOf(focus)}</em>
           <strong>{focus.label}</strong>
         </div>
-        <button type="button" aria-label="Close" onClick={onClose}><X size={16} /></button>
+        <DrawerClose onClose={onClose} />
       </header>
       {focus.detail ? <p className="cg-expand__detail">{focus.detail}</p> : null}
       {focus.value != null ? (

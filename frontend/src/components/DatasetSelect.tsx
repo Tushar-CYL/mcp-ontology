@@ -1,30 +1,38 @@
 import { ChevronDown } from 'lucide-react'
+import { cx } from '../utils/cx'
 
-/** Shared ontology/dataset picker — same look on Chat, Graph, Semantic, Context. */
+/** Shared ontology/dataset picker — compact in the topbar, fuller in side panels. */
 export function DatasetSelect({
   oid,
   name,
   choices,
   onSwitch,
   id = 'dataset-select',
+  compact = false,
+  allowAll = false,
 }: {
   oid: string
   name: string
   choices: Array<{ id: string; name: string }>
   onSwitch: (id: string) => void
   id?: string
+  compact?: boolean
+  /** When true, first option is “All” with empty value. */
+  allowAll?: boolean
 }) {
-  if (choices.length <= 1) {
+  if (!allowAll && choices.length <= 1) {
     return (
-      <div className="dataset-select">
-        <span className="dataset-select__label">Dataset</span>
+      <div className={cx('dataset-select', compact && 'dataset-select--compact')}>
+        {!compact ? <span className="dataset-select__label">Dataset</span> : null}
         <p className="dataset-select__solo" title={name}>{name}</p>
       </div>
     )
   }
   return (
-    <div className="dataset-select">
-      <label className="dataset-select__label" htmlFor={id}>Dataset</label>
+    <div className={cx('dataset-select', compact && 'dataset-select--compact')}>
+      {!compact ? (
+        <label className="dataset-select__label" htmlFor={id}>Dataset</label>
+      ) : null}
       <div className="dataset-select__control">
         <select
           id={id}
@@ -34,6 +42,7 @@ export function DatasetSelect({
           aria-label="Choose dataset"
           onChange={(e) => onSwitch(e.target.value)}
         >
+          {allowAll ? <option value="">All</option> : null}
           {choices.map((x) => (
             <option key={x.id} value={x.id}>{x.name}</option>
           ))}

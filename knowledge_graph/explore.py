@@ -365,6 +365,19 @@ def _overview(layer, ontology_id: str) -> dict:
     for source, q in m["graphs"].items():
         schema.append({"thing": "Entities and relations", "table": source, "rows": None,
                        "key": ["id"], "columns": ["id", "name", "type", "relation"], "graph": True})
+    thing_counts = {t: int(v["entities"]) for t, v in things.items()}
+    resolution = {}
+    try:
+        from knowledge_graph import same_as as sa
+        resolution = sa.overview_counts(g, ontology_id, thing_counts)
+        for th in things.values():
+            info = resolution.get(th["thing"])
+            if info:
+                th["entities_unique"] = info["unique_est"]
+                th["same_as_merged"] = info["merged_keys"]
+    except Exception:  # noqa: BLE001
+        resolution = {}
+
     return {
         "ontology": {"id": m["ontology"]["id"], "name": m["ontology"]["name"],
                      "version": m["ontology"].get("version")},
@@ -374,9 +387,12 @@ def _overview(layer, ontology_id: str) -> dict:
                     "link_types": len(connections) + sum(
                         1 for link in m["ontology"]["links"] if "#" in str(link.get("from"))),
                     "broken_links": broken,
-                    "connected_pct": _share(total_conn, checked)},
+                    "connected_pct": _share(total_conn, checked),
+                    "same_as_things": len(resolution),
+                    "same_as_merged": sum(int(v.get("merged_keys") or 0) for v in resolution.values())},
         "things": sorted(things.values(), key=lambda t: -t["entities"]),
         "connections": connections, "graphs": graphs, "health": health,
+        "resolution": resolution,
     }
 
 
@@ -552,9 +568,18 @@ def entity(layer, ontology_id: str, set_name: str, key: str, sample: int = SAMPL
                                 "role": role, "thing": link["from_thing"], "set": link["child"],
                                 "count": n, "items": _items(g, c, where, sample) if n else []})
     label = _display(s, key, row.get(s["label"]) if s["label"] else None)
-    return {"set": set_name, "thing": s["thing"], "key": key, "label": label,
-            "icon": look.icon(s["thing"]), "summary": summary(s, row, connections, label),
-            "fields": fields, "connections": connections}
+    out = {"set": set_name, "thing": s["thing"], "key": key, "label": label,
+           "icon": look.icon(s["thing"]), "summary": summary(s, row, connections, label),
+           "fields": fields, "connections": connections}
+    try:
+        from knowledge_graph import same_as as sa
+        out["same_as"] = sa.explain(g, ontology_id, s["thing"], key)
+    except Exception:  # noqa: BLE001 - same-as is additive; never block entity 360
+        out["same_as"] = {
+            "thing": s["thing"], "key": str(key), "canonical": str(key),
+            "members": [str(key)], "resolved": False, "links": [],
+        }
+    return out
 
 
 # The fields a summary sentence reads, in this order: what state it is in,

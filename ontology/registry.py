@@ -30,7 +30,9 @@ KINDS = ("profile", "concept", "member", "property", "mapping", "relationship",
          "meaning", "note", "metadata", "customer_term", "customer_process",
          # The semantic layer: metric facts, settled business words, and
          # questions a person verified (re-checked after every rebuild).
-         "metric", "decision", "verified")
+         "metric", "decision", "verified",
+         # Shared contracts: things implement interfaces (open/closed design).
+         "interface", "implements")
 ROLES = ("source_system", "mdm_hub", "data_mart", "reference")
 DECISIONS = ("approved", "rejected", "edited")
 USER_ROLES = ("viewer", "editor", "approver")

@@ -100,6 +100,20 @@ function titleFrom(msgs: AskMsg[]) {
   return q.length > 42 ? `${q.slice(0, 42)}…` : q
 }
 
+/** Survives React StrictMode remounts so one Ask-about click cannot fire twice. */
+const seedClaims = new Map<string, number>()
+const sendClaims = new Map<string, number>()
+
+function claimOnce(bag: Map<string, number>, key: string, ttlMs = 8_000): boolean {
+  const now = Date.now()
+  for (const [k, at] of bag) {
+    if (now - at > ttlMs) bag.delete(k)
+  }
+  if (bag.has(key)) return false
+  bag.set(key, now)
+  return true
+}
+
 function askProse(r: OntoAsk): string {
   const base = (r.explanation || '').trim()
   // When section cards carry the structure, keep only a short lead — not the
@@ -341,6 +355,10 @@ export function LayerAskAssistant({
   const send = async (raw: string) => {
     const q = raw.trim()
     if (!q || busy) return
+    // Same question can be kicked off twice when StrictMode remounts the drawer
+    // before `busy` flips true — claim synchronously across instances.
+    const sendKey = `${layer}:${oid}:${q}`
+    if (!claimOnce(sendClaims, sendKey)) return
     const now = Date.now()
     const opts = pendingSeed.current
     pendingSeed.current = null
@@ -377,20 +395,27 @@ export function LayerAskAssistant({
         content: describeError(e).message,
       }])
     } finally {
+      sendClaims.delete(sendKey)
       setBusy(false)
     }
   }
 
   useEffect(() => {
     const payload = seedPayload(seedQuestion)
-    if (!payload || busy) return
+    if (!payload) return
     const key = `${payload.nodeId || ''}|${payload.question}|${(payload.seedFacts || []).map((f) => f.text).join(';')}`
-    if (seedDone.current === key) return
+    const lockKey = `${layer}:${oid}:${key}`
+    if (seedDone.current === key || !claimOnce(seedClaims, lockKey)) {
+      // Clear leftover seed on the remount that lost the race.
+      if (seedQuestion != null) onSeedConsumed?.()
+      return
+    }
     seedDone.current = key
     pendingSeed.current = {
       seedFacts: payload.seedFacts,
       nodeId: payload.nodeId,
     }
+    // Clear parent seed before send so a StrictMode remount does not re-fire.
     onSeedConsumed?.()
     void send(payload.question)
   }, [seedQuestion]) // eslint-disable-line react-hooks/exhaustive-deps

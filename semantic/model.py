@@ -453,12 +453,30 @@ def decide(layer, ontology_id: str, word: str, name: str, by: str = "you") -> di
 
 
 # --------------------------------------------------------------- receipt
-def receipt(layer, ontology_id: str, name: str) -> dict:
+def receipt(layer, ontology_id: str, name: str, *, live: bool = True) -> dict:
     g = layer.graph
     d = _definition(g, ontology_id, name)
     meta = _meta(g, ontology_id, name)
-    run = value(layer, ontology_id, name)
     filters = meta.get("filters") or []
+    if live:
+        run = value(layer, ontology_id, name)
+        sql = run["sql"]
+    else:
+        # Huge tables: show the formula without scanning every fact row.
+        sql = f"SELECT {d['value_expr']} FROM ({d['base_sql']}) AS fact"
+    same_as_note = None
+    thing = meta.get("thing")
+    if thing:
+        try:
+            from knowledge_graph import same_as as sa
+            info = sa.overview_counts(g, ontology_id, {thing: 0}).get(thing)
+            if info and info.get("merged_keys"):
+                same_as_note = (
+                    f"{thing}: {info['merged_keys']} approved same-as link(s) collapse "
+                    f"duplicate identities (unique ≈ {info['unique_est']} when raw is known)."
+                )
+        except Exception:  # noqa: BLE001 - receipt must still render
+            same_as_note = None
     return {
         "words": d["description"],
         "formula": d["value_expr"],
@@ -470,8 +488,9 @@ def receipt(layer, ontology_id: str, name: str) -> dict:
         "owner": d.get("owner") or None,
         "certified_at": meta.get("certified_at"), "certified_by": meta.get("certified_by"),
         "note": meta.get("note") or None,
+        "same_as": same_as_note,
         "notes": notes_about(layer, ontology_id, name),
-        "sql": run["sql"],
+        "sql": sql,
     }
 
 
@@ -658,16 +677,56 @@ def _overview(layer, ontology_id: str) -> dict:
                         "live_values": sum(1 for c in cards if c.get("live", True))}}
 
 
+def _sample_breakdown(layer, ontology_id: str, name: str, by: str, limit: int = 15) -> list:
+    """Group-by over a capped fact sample — opens quickly on multi-GB tables."""
+    from ontology import scale
+    d = _definition(layer.graph, ontology_id, name)
+    sql = (
+        f"SELECT {qi(by)} AS {qi(by)}, {d['value_expr']} AS value "
+        f"FROM (SELECT * FROM ({d['base_sql']}) AS fact LIMIT {scale.SAMPLE_ROWS}) AS fact "
+        f"GROUP BY {qi(by)} ORDER BY value DESC NULLS LAST LIMIT {int(limit)}"
+    )
+    try:
+        return [list(row) for row in layer.graph.sql(sql)]
+    except Exception:                              # noqa: BLE001 - panel still opens
+        return []
+
+
 def detail(layer, ontology_id: str, name: str, by: str | None = None) -> dict:
-    c = card(layer, ontology_id, name)
+    """One metric panel: value, breakdown, receipt. Huge fact tables are sampled
+    so opening a card never hangs the Semantic page."""
+    rows_by_member = _set_row_counts(layer, ontology_id)
+    meta = _meta(layer.graph, ontology_id, name)
+    member = meta.get("member")
+    live = int(rows_by_member.get(member) or 0) <= OVERVIEW_SCAN_ROWS
+    c = card(layer, ontology_id, name, live=live)
+    sampled = False
+    if not live:
+        total = _sample_total(layer, ontology_id, name)
+        if total is not None:
+            c = {**c, "value": total}
+            sampled = True
     if by is None and c["dims"]:
         by = c["dims"][0]["name"]
     breakdown = None
     if by:
-        run = value(layer, ontology_id, name, by=by, limit=15)
-        breakdown = {"by": by, "rows": run["rows"]}
-    return {**c, "by": by, "breakdown": breakdown, "receipt": receipt(layer, ontology_id, name),
-            "verified": check_verified(layer, ontology_id, name)}
+        if live:
+            run = value(layer, ontology_id, name, by=by, limit=15)
+            breakdown = {"by": by, "rows": run["rows"]}
+        else:
+            rows = _sample_breakdown(layer, ontology_id, name, by, limit=15)
+            breakdown = {"by": by, "rows": rows, "sampled": True}
+            sampled = True
+    # Verified re-checks also scan the fact table — skip on huge sources.
+    verified = check_verified(layer, ontology_id, name) if live else []
+    return {
+        **c,
+        "by": by,
+        "breakdown": breakdown,
+        "receipt": receipt(layer, ontology_id, name, live=live),
+        "verified": verified,
+        "sampled": sampled,
+    }
 
 
 # ------------------------------------------------------------------ match

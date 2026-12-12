@@ -119,8 +119,11 @@ def _is_owner(row: dict, who: str) -> bool:
 
 
 def _can_work(graph, ontology_id: str, row: dict, who: str) -> bool:
-    """May this person edit and submit: the owner, or someone given a role."""
-    return (not row["owner_email"]) or _is_owner(row, who) or reg.has_role(graph, ontology_id, who)
+    """May this person edit and submit: owner / editor / approver (not viewer)."""
+    from ontology import rbac
+    if not row["owner_email"] and not reg.roles(graph, ontology_id):
+        return True  # unclaimed bootstrap
+    return rbac.can(graph, ontology_id, who, "edit")
 
 
 def _grant(graph, ontology_id: str, user: str, role: str = "approver") -> None:
@@ -155,17 +158,23 @@ def status(graph, ontology_id: str, viewer: str | None = None) -> dict:
         state = "draft"
         note = (f"{changes['total']} change(s) since v{live}: this is a new draft. "
                 f"Agents keep using v{live} until the new version is published.")
+    from ontology import rbac
     can_work = _can_work(graph, ontology_id, row, who)
     is_reviewer = bool(who) and who == row["assigned_to"]
     allowed = []
     if can_work and state in ("draft", "changes_requested"):
-        allowed.append("submit")
-        if not row["assigned_to"]:
+        if rbac.can(graph, ontology_id, who, "submit"):
+            allowed.append("submit")
+        if not row["assigned_to"] and rbac.can(graph, ontology_id, who, "certify_self"):
             allowed.append("certify_self")
     if is_reviewer and state == "in_review":
-        allowed += ["certify", "request_changes"]
-    if state == "certified" and (can_work or is_reviewer or who == reg._norm_email(row["certified_by"])):
+        if rbac.can(graph, ontology_id, who, "certify"):
+            allowed.append("certify")
+        allowed.append("request_changes")
+    if state == "certified" and rbac.can(graph, ontology_id, who, "publish") and (
+            can_work or is_reviewer or who == reg._norm_email(row["certified_by"])):
         allowed.append("publish")
+    rbac_info = rbac.capabilities(graph, ontology_id, who)
     return {
         "ontology_id": ontology_id, "status": state, "label": LABELS[state],
         "recorded_status": row["status"], "note": note,
@@ -176,6 +185,7 @@ def status(graph, ontology_id: str, viewer: str | None = None) -> dict:
         "live_version": live, "live_ref": ref(ontology_id, live) if live else None,
         "changes_since_live": changes, "allowed": allowed,
         "owner": row["owner_email"],
+        "rbac": rbac_info,
     }
 
 

@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Globe2, Lock, Network, Plus, Route, Share2, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Globe2, Link2, Lock, Network, Plus, Route, Share2 } from 'lucide-react'
 import { api, describeError } from '../../api/client'
 import type { KgConnectionPage, KgEntity, KgGlobe, KgOverview, KgPath, KgPicture } from '../../api/types'
 import { Button } from '../../components/Button'
+import { DrawerClose } from '../../components/DrawerClose'
+import { LayerSearchTools, textHit } from '../../components/LayerSearchTools'
 import { LoadingState } from '../../components/LoadingState'
+import { useToast } from '../../context/ToastContext'
 import { useAsync } from '../../hooks/useAsync'
+import { formatCount } from '../../utils/onto'
 import { EntityPicker } from './EntityPicker'
 import { ExploreCanvas } from './ExploreGraph'
 import { GlobeGraph } from './GlobeGraph'
@@ -58,6 +62,7 @@ export function GraphPicture({ oid, overview }: { oid: string; overview?: KgOver
   }, [globe.data, first.data])
 
   const [topicFilter, setTopicFilter] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
 
   const merge = useCallback((pic: KgPicture) => {
     setNodes((ns) => [...ns, ...pic.nodes.filter((n) => !ns.some((x) => x.id === n.id))])
@@ -99,6 +104,18 @@ export function GraphPicture({ oid, overview }: { oid: string; overview?: KgOver
       .map((t) => ({ thing: t, count: counts.get(t)!, pct: Math.round((counts.get(t)! / total) * 100), colour: colours.get(t) ?? '#888' }))
   }, [fNodes, order, colours])
 
+  const visibleNodes = useMemo(() => {
+    return nodes.filter((n) => {
+      if (topicFilter && n.thing !== topicFilter) return false
+      return textHit(query, n.label || n.key, n.thing)
+    })
+  }, [nodes, topicFilter, query])
+  const visibleIds = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes])
+  const visibleEdges = useMemo(
+    () => edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)),
+    [edges, visibleIds],
+  )
+
   const statements = useMemo(() => {
     const byId = new Map(fNodes.map((n) => [n.id, n]))
     return fEdges.slice(0, 80).map((e) => {
@@ -137,6 +154,14 @@ export function GraphPicture({ oid, overview }: { oid: string; overview?: KgOver
 
   return (
     <section className="kgp" aria-label="The knowledge graph">
+      {!isExplore ? (
+        <LayerSearchTools
+          placeholder="Search records…"
+          countLabel={`${formatCount(visibleNodes.length)} of ${formatCount(nodes.length)} records`}
+          query={query}
+          onQueryChange={setQuery}
+        />
+      ) : null}
       <div className="kgp__bar">
         <div className="kgp__bar-start">
           <h2>{isExplore ? 'Connections' : isGlobe ? 'Globes' : 'Record by record'}</h2>
@@ -185,16 +210,16 @@ export function GraphPicture({ oid, overview }: { oid: string; overview?: KgOver
           </div>
         ) : isGlobe ? (
           <div className="kgp__canvas kgp__canvas--globe">
-            <GlobeGraph nodes={gNodes} edges={gEdges} colours={colours} order={order} totals={totals}
+            <GlobeGraph nodes={visibleNodes} edges={visibleEdges} colours={colours} order={order} totals={totals}
               mode="globes" selected={selected?.id ?? null}
-              onSelect={(id) => setSelected(gNodes.find((n) => n.id === id) ?? null)} />
+              onSelect={(id) => setSelected(visibleNodes.find((n) => n.id === id) ?? null)} />
           </div>
         ) : (
           <div className="kgp__canvas kgp__canvas--flow kgp__canvas--infra kgp__canvas--stage">
-            <InfraGraph nodes={nodes} edges={edges} colours={colours}
+            <InfraGraph nodes={visibleNodes} edges={visibleEdges} colours={colours}
               selected={selected?.id ?? null}
               topicFilter={topicFilter}
-              onSelect={(id) => setSelected(nodes.find((n) => n.id === id) ?? null)}
+              onSelect={(id) => setSelected(visibleNodes.find((n) => n.id === id) ?? null)}
               onBackground={() => { setSelected(null); setTopicFilter(null) }} />
 
             <div className="kginfra-topics-float" aria-label="Topics">
@@ -265,11 +290,16 @@ function RecordPanel({ oid, node, colour, busy, onExpand, onClose, onOpen, onPat
   onOpen: (ref: { set: string; key: string }) => void
   onPath: (path: KgPath) => void
 }) {
+  const toast = useToast()
   const e = useAsync((signal) => api.kgEntity(oid, node.set, node.key, signal), [oid, node.set, node.key])
+  const life = useAsync((signal) => api.lifecycle(oid, signal), [oid])
+  const canApprove = Boolean(life.data?.rbac?.can_approve ?? life.data?.rbac?.open_access ?? true)
   const [open, setOpen] = useState<string | null>(null)
   const [path, setPath] = useState<KgPath | null>(null)
   const [pathBusy, setPathBusy] = useState(false)
   const [pathError, setPathError] = useState<string | null>(null)
+  const [linkKey, setLinkKey] = useState('')
+  const [linkBusy, setLinkBusy] = useState(false)
   const findPath = async (to: { set: string; key: string }) => {
     setPathBusy(true)
     setPathError(null)
@@ -287,7 +317,7 @@ function RecordPanel({ oid, node, colour, busy, onExpand, onClose, onOpen, onPat
     <aside className="kgp__panel" aria-label="Record">
       <div className="kgp__panel-head">
         <span className="kgp__thing"><i style={{ background: colour }} /> {node.thing}</span>
-        <button type="button" aria-label="Close" onClick={onClose}><X size={15} /></button>
+        <DrawerClose onClose={onClose} />
       </div>
       <h3>{node.label ?? node.key}</h3>
       <Button size="sm" variant="primary" icon={<Plus size={14} />} loading={busy} onClick={onExpand}>
@@ -295,6 +325,73 @@ function RecordPanel({ oid, node, colour, busy, onExpand, onClose, onOpen, onPat
       </Button>
       {e.data ? (
         <>
+          {e.data.same_as?.resolved ? (
+            <div className="kgp__sameas" role="status">
+              <p className="kgp__sameas-title">
+                <Link2 size={14} aria-hidden="true" /> Resolved identity
+              </p>
+              <p className="kg-muted">
+                Canonical <code>{e.data.same_as.canonical}</code>
+                {' · '}{e.data.same_as.members.length} keys count as one
+              </p>
+              <ul className="kgp__sameas-list">
+                {e.data.same_as.members.map((k) => (
+                  <li key={k} className={k === e.data!.key ? 'is-here' : undefined}>
+                    <code>{k}</code>{k === e.data!.key ? ' (this record)' : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : canApprove ? (
+            <div className="kgp__sameas">
+              <p className="kgp__sameas-title">
+                <Link2 size={14} aria-hidden="true" /> Same as…
+              </p>
+              <p className="kg-muted">Link another id of this {e.data.thing} so counts and context treat them as one.</p>
+              <form
+                className="kgp__sameas-form"
+                onSubmit={(ev) => {
+                  ev.preventDefault()
+                  const other = linkKey.trim()
+                  if (!other || other === e.data!.key || linkBusy) return
+                  setLinkBusy(true)
+                  void api.kgSameAsDecide(oid, {
+                    thing: e.data!.thing,
+                    a_key: e.data!.key,
+                    b_key: other,
+                    action: 'approve',
+                  }).then(() => {
+                    toast.push({ title: 'Same-as approved', message: 'KG, Semantic, and Context will honor this link.', tone: 'success' })
+                    setLinkKey('')
+                    e.reload()
+                  }).catch((err) => {
+                    toast.push({ title: 'Could not link', message: describeError(err).message, tone: 'error' })
+                  }).finally(() => setLinkBusy(false))
+                }}
+              >
+                <input
+                  className="input"
+                  value={linkKey}
+                  onChange={(ev) => setLinkKey(ev.target.value)}
+                  placeholder="Other record id"
+                  aria-label="Other record id to mark as the same"
+                />
+                <Button type="submit" size="sm" variant="secondary" loading={linkBusy} disabled={!linkKey.trim()}>
+                  Approve same-as
+                </Button>
+              </form>
+            </div>
+          ) : (
+            <div className="kgp__sameas">
+              <p className="kgp__sameas-title">
+                <Link2 size={14} aria-hidden="true" /> Same as…
+              </p>
+              <p className="kg-muted">
+                Approving identity links needs the approver role
+                {life.data?.rbac?.role ? ` (you are ${life.data.rbac.role})` : ''}.
+              </p>
+            </div>
+          )}
           <dl className="kgp__fields">
             {e.data.fields.slice(0, 10).map((f) => (
               <div key={f.column}>

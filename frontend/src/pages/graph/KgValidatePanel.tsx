@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { CheckCircle2, Loader2, ShieldCheck, TriangleAlert, Wand2, X } from 'lucide-react'
 import { API_BASE, api } from '../../api/client'
 import type { KgValidateReport } from '../../api/types'
@@ -89,7 +90,8 @@ export function KgValidatePanel({ oid, refreshKey }: { oid: string; refreshKey?:
   const issueCount = data?.issues?.length ?? 0
   const unresolved = s?.unresolved_references ?? 0
 
-  return (
+  // Portal to body so the nav rail’s stacking context can’t clip the text.
+  return createPortal(
     <div className="kg-notice" role="status" aria-live="polite">
       {!open ? (
         <div className="kg-notice__card">
@@ -114,7 +116,7 @@ export function KgValidatePanel({ oid, refreshKey }: { oid: string; refreshKey?:
           </button>
         </div>
       ) : (
-        <div className="kg-notice__panel" role="dialog" aria-label="Graph validation">
+        <div className="kg-notice__panel" role="dialog" aria-label="Graph validation" aria-modal="true">
           <header className="kg-notice__panel-head">
             <h3><ShieldCheck size={16} aria-hidden="true" /> Graph validation</h3>
             <div className="kg-validate__actions">
@@ -144,11 +146,13 @@ export function KgValidatePanel({ oid, refreshKey }: { oid: string; refreshKey?:
 
           {s ? (
             <ul className="kg-validate__stats">
-              <li><strong>{s.edges}</strong> edges</li>
-              <li><strong>{s.edges_sound}</strong> sound</li>
-              <li><strong>{s.edges_with_orphans ?? 0}</strong> with orphans</li>
-              <li><strong>{s.unresolved_references ?? 0}</strong> unresolved refs</li>
-              {s.resolved_references ? <li><strong>{s.resolved_references}</strong> resolved</li> : null}
+              <li><strong>{Number(s.edges).toLocaleString()}</strong> edges</li>
+              <li><strong>{Number(s.edges_sound).toLocaleString()}</strong> sound</li>
+              <li><strong>{Number(s.edges_with_orphans ?? 0).toLocaleString()}</strong> with orphans</li>
+              <li><strong>{Number(s.unresolved_references ?? 0).toLocaleString()}</strong> unresolved refs</li>
+              {s.resolved_references ? (
+                <li><strong>{Number(s.resolved_references).toLocaleString()}</strong> resolved</li>
+              ) : null}
             </ul>
           ) : null}
 
@@ -175,16 +179,22 @@ export function KgValidatePanel({ oid, refreshKey }: { oid: string; refreshKey?:
           ) : null}
 
           {data?.issues?.length ? (
-            <ul className="accel-errors kg-notice__issues">
-              {data.issues.slice(0, 25).map((i, idx) => (
-                <li key={`${i.kind}-${idx}`}>
-                  <TriangleAlert size={13} aria-hidden="true" /> <strong>{i.kind}</strong>
-                  {issueText(i) ? ` — ${issueText(i)}` : ''}
-                </li>
-              ))}
+            <ul className="kg-notice__issues">
+              {data.issues.slice(0, 25).map((i, idx) => {
+                const detail = issueText(i)
+                return (
+                  <li key={`${i.kind}-${idx}`}>
+                    <TriangleAlert size={14} aria-hidden="true" />
+                    <p>
+                      <strong>{i.kind}</strong>
+                      {detail ? <span> — {detail}</span> : null}
+                    </p>
+                  </li>
+                )
+              })}
             </ul>
           ) : (
-            <p className="muted">Every declared edge joins real records.</p>
+            <p className="kg-notice__ok">Every declared edge joins real records.</p>
           )}
 
           <div className="kg-notice__panel-foot">
@@ -194,7 +204,8 @@ export function KgValidatePanel({ oid, refreshKey }: { oid: string; refreshKey?:
           </div>
         </div>
       )}
-    </div>
+    </div>,
+    document.body,
   )
 }
 

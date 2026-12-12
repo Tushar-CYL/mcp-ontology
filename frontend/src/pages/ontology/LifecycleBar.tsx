@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { BadgeCheck, Check, Copy, History, Rocket, Send, Undo2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { BadgeCheck, Check, Copy, Rocket, Send, Undo2, X } from 'lucide-react'
 import { api, describeError } from '../../api/client'
 import type { Lifecycle, LifecycleState } from '../../api/types'
 import { Badge, type BadgeTone } from '../../components/Badge'
@@ -30,10 +30,11 @@ export function LifecycleBar({ oid, onChange }: { oid: string; onChange?: () => 
   const [ack, setAck] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [showHistory, setShowHistory] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [statusPopOpen, setStatusPopOpen] = useState(true)
 
   const data = life.data
+  useEffect(() => { setStatusPopOpen(true) }, [oid, data?.status, data?.note, data?.live_ref])
   if (!data) return null
 
   const done = () => { setPanel(null); setNote(''); setAck(false); setError(null); life.reload(); onChange?.() }
@@ -47,19 +48,19 @@ export function LifecycleBar({ oid, onChange }: { oid: string; onChange?: () => 
     try { await navigator.clipboard.writeText(data.live_ref); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { /* no clipboard */ }
   }
   const conflictBlocked = Boolean(error && /disagrees/i.test(error))
+  const statusMsg = statusLine(data)
+  const showStatusPop = statusPopOpen && Boolean(statusMsg || data.note || data.live_ref)
 
   return (
     <section className="lifecycle" aria-label="Ontology status">
       <div className="lifecycle__row">
         <Badge tone={TONE[data.status]} dot>{data.label}</Badge>
-        <p className="lifecycle__text">{statusLine(data)}</p>
+        {data.rbac?.role && data.rbac.role !== 'open' ? (
+          <Badge tone={data.rbac.can_publish ? 'teal' : data.rbac.can_edit ? 'indigo' : 'slate'} dot>
+            Your role · {data.rbac.role}
+          </Badge>
+        ) : null}
         <div className="lifecycle__actions">
-          {data.live_ref ? (
-            <button type="button" className="lifecycle__ref" onClick={copyRef} title="Copy the id agents use">
-              {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-              {data.live_ref}
-            </button>
-          ) : null}
           {can('submit') ? <Button size="sm" variant="primary" icon={<Send size={13} />}
             onClick={() => setPanel(panel === 'submit' ? null : 'submit')}>Submit for review</Button> : null}
           {can('certify_self') ? <Button size="sm" variant="secondary" icon={<BadgeCheck size={13} />}
@@ -70,13 +71,33 @@ export function LifecycleBar({ oid, onChange }: { oid: string; onChange?: () => 
             onClick={() => setPanel(panel === 'changes' ? null : 'changes')}>Request changes</Button> : null}
           {can('publish') ? <Button size="sm" variant="primary" icon={<Rocket size={13} />}
             onClick={() => setPanel(panel === 'publish' ? null : 'publish')}>Publish</Button> : null}
-          {data.live_ref ? <Link className="lifecycle__link" to="/repository">Repository</Link> : null}
-          <button type="button" className="lifecycle__history" onClick={() => setShowHistory((v) => !v)}
-            aria-expanded={showHistory}><History size={13} aria-hidden="true" /> History</button>
         </div>
       </div>
 
-      {data.note ? <p className="lifecycle__note">{data.note}</p> : null}
+      {showStatusPop ? createPortal(
+        <div className={`api-pop lifecycle-status-pop ${data.status === 'draft' || data.note ? 'api-pop--neutral' : 'api-pop--ok'}`}
+          role="status" aria-live="polite">
+          <span className="api-pop__dot" aria-hidden="true" />
+          <div className="api-pop__body">
+            <strong>{data.label}</strong>
+            {data.live_ref ? (
+              <button type="button" className="lifecycle-status-pop__ref" onClick={copyRef}
+                title="Copy the id agents use">
+                {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                {data.live_ref}
+              </button>
+            ) : null}
+            {statusMsg ? <p>{statusMsg}</p> : null}
+            {data.note ? <p>{data.note}</p> : null}
+          </div>
+          <button type="button" className="api-pop__x" aria-label="Dismiss status"
+            onClick={() => setStatusPopOpen(false)}>
+            <X size={14} />
+          </button>
+        </div>,
+        document.body,
+      ) : null}
+
       {data.status === 'in_review' && data.review_note ? (
         <p className="lifecycle__note lifecycle__note--ask">
           <strong>{data.submitted_by === 'scheduler' ? 'Sent by the scheduled refresh:' : 'Note from the submitter:'}</strong>{' '}
@@ -149,18 +170,6 @@ export function LifecycleBar({ oid, onChange }: { oid: string; onChange?: () => 
           ) : null}
           {error ? <p className="lifecycle__error" role="alert">{error}</p> : null}
         </div>
-      ) : null}
-
-      {showHistory ? (
-        <ol className="lifecycle__log">
-          {data.history.length === 0 ? <li>No steps recorded yet.</li> : null}
-          {[...data.history].reverse().map((h, i) => (
-            <li key={`${h.at}-${i}`}>
-              <strong>{h.decision}</strong> by {h.by || 'someone'} · {timeAgo(h.at)}
-              {h.note ? <span> — {h.note}</span> : null}
-            </li>
-          ))}
-        </ol>
       ) : null}
     </section>
   )

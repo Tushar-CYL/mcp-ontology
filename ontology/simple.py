@@ -28,7 +28,8 @@ from ontology import meaning as mn
 from ontology import metadata as md
 from ontology import registry as reg
 
-KEEP_KINDS = ("meaning", "note", "metadata", "customer_term", "customer_process")
+KEEP_KINDS = ("meaning", "note", "metadata", "customer_term", "customer_process",
+              "interface", "implements")
 ENGINE = [("profile", "ontology.profile", "profile_ontology", "Profiling every column"),
           ("concepts", "ontology.concepts", "propose_concepts", "Finding the business things"),
           ("mapping", "ontology.mapping", "map_properties", "Reading what each field holds"),
@@ -838,6 +839,13 @@ def _view(graph, ontology_id: str, version: int | None, published: bool,
     }
     rv.mark_spots(out, reviewed)
     out["summary"]["review"] = rv.counts(out)
+    try:
+        from ontology import interfaces as ifaces
+        out = ifaces.attach_to_view(graph, ontology_id, out)
+        out["summary"]["interfaces"] = len(out.get("interfaces") or [])
+    except Exception:  # noqa: BLE001 - view must still render without interfaces
+        out.setdefault("interfaces", [])
+        out["summary"].setdefault("interfaces", 0)
     return out
 
 

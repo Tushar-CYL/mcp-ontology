@@ -4,8 +4,10 @@ import { Database } from 'lucide-react'
 import { api, describeError } from '../../api/client'
 import type { OntoField, OntoThing, OntoView } from '../../api/types'
 import { ErrorState } from '../../components/ErrorState'
+import { LayerSearchTools, textHit } from '../../components/LayerSearchTools'
 import { LoadingState } from '../../components/LoadingState'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
+import { formatCount } from '../../utils/onto'
 import { ColumnPage, TablePage, placeOf } from './OntologyView'
 
 /** Data catalog for the selected ontology: database, schema, table, column. */
@@ -46,6 +48,38 @@ export function DataPage() {
   }, [oid])
 
   const tree = useMemo(() => (view ? catalog(view) : []), [view])
+  const [query, setQuery] = useState('')
+
+  const filteredTree = useMemo(() => {
+    const q = query.trim()
+    if (!q) return tree
+    return tree
+      .map((db) => ({
+        ...db,
+        schemas: db.schemas
+          .map((schema) => ({
+            ...schema,
+            tables: schema.tables
+              .map((table) => ({
+                ...table,
+                fields: table.fields.filter((field) => (
+                  textHit(q, field.column, field.meaning || field.label || '')
+                  || textHit(q, table.name, table.raw)
+                )),
+              }))
+              .filter((table) => (
+                textHit(q, table.name, table.raw)
+                || table.fields.length > 0
+              )),
+          }))
+          .filter((schema) => schema.tables.length > 0),
+      }))
+      .filter((db) => db.schemas.length > 0)
+  }, [tree, query])
+
+  const totalTables = tree.reduce((n, db) => n + db.schemas.reduce((m, s) => m + s.tables.length, 0), 0)
+  const shownTables = filteredTree.reduce((n, db) => n + db.schemas.reduce((m, s) => m + s.tables.length, 0), 0)
+
   const choose = (next: string) => {
     if (next.startsWith('term:')) { navigate('/terms'); return }
     setParams({ oid: oid ?? '', pick: next })
@@ -53,6 +87,14 @@ export function DataPage() {
 
   return (
     <div className="page page--fill">
+      {view ? (
+        <LayerSearchTools
+          placeholder="Search tables & columns…"
+          countLabel={`${formatCount(shownTables)} of ${formatCount(totalTables)} tables`}
+          query={query}
+          onQueryChange={setQuery}
+        />
+      ) : null}
       <header className="terms-page__head">
         <Database size={20} aria-hidden="true" />
         <h1>Data</h1>
@@ -67,7 +109,7 @@ export function DataPage() {
       {view ? (
         <div className="data-layout">
           <aside className="data-tree" aria-label="Tables">
-            {tree.map((db) => (
+            {filteredTree.map((db) => (
               <div key={db.name}>
                 <p>{db.name}</p>
                 {db.schemas.map((schema) => (
@@ -85,6 +127,7 @@ export function DataPage() {
                 ))}
               </div>
             ))}
+            {!filteredTree.length ? <p className="muted">Nothing matches this search.</p> : null}
           </aside>
           <div className="data-main">
             {view && pick.startsWith('table:') ? (
